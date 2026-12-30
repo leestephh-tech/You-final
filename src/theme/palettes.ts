@@ -205,6 +205,33 @@ export function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+export interface WidgetColorPreset {
+  id: string;
+  label: string;
+  bgHex: string | null;
+}
+
+export const WIDGET_COLOR_PRESETS: WidgetColorPreset[] = [
+  { id: 'auto', label: 'Auto', bgHex: null },
+  { id: 'cream', label: 'Crème', bgHex: '#F5ECE4' },
+  { id: 'blush', label: 'Rose poudré', bgHex: '#F6E4E6' },
+  { id: 'sage', label: 'Sauge', bgHex: '#E1E9DD' },
+  { id: 'champagne', label: 'Champagne', bgHex: '#F4E8CC' },
+  { id: 'lavender', label: 'Lavande', bgHex: '#E9E2F4' },
+  { id: 'mist', label: 'Bleu brume', bgHex: '#E0E7F0' },
+  { id: 'bordeaux', label: 'Bordeaux', bgHex: '#542D38' },
+  { id: 'night', label: 'Nuit', bgHex: '#242632' },
+];
+
+export function contrastInkForHex(bgHex: string): string {
+  const cleaned = bgHex.replace('#', '');
+  const r = parseInt(cleaned.slice(0, 2), 16) / 255;
+  const g = parseInt(cleaned.slice(2, 4), 16) / 255;
+  const b = parseInt(cleaned.slice(4, 6), 16) / 255;
+  const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+  return luminance < 0.52 ? '#F7F1EC' : '#2C211E';
+}
+
 /**
  * Garantit un contraste net entre le fond et le texte pour le widget.
  */
@@ -230,10 +257,20 @@ export function autoContrastColorsFor(
     '#292B35',
   ];
   const bg = paletteHex[idx];
-  const r = parseInt(bg.slice(1, 3), 16) / 255;
-  const g = parseInt(bg.slice(3, 5), 16) / 255;
-  const b = parseInt(bg.slice(5, 7), 16) / 255;
-  const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
-  const ink = luminance < 0.52 ? '#F7F1EC' : '#2C211E';
-  return { bg, ink };
+  return { bg, ink: contrastInkForHex(bg) };
 }
+
+export function resolveWidgetColors(
+  mood: HeartMood,
+  randomThemeIndex: number,
+  customBgHex: string | null,
+): { bg: string; ink: string } {
+  if (mood === HeartMood.SAD_RED_ALERT) {
+    return { bg: '#FBE8EC', ink: '#471722' };
+  }
+  if (customBgHex && /^#[0-9a-fA-F]{6}$/.test(customBgHex)) {
+    return { bg: customBgHex.toUpperCase(), ink: contrastInkForHex(customBgHex) };
+  }
+  return autoContrastColorsFor(mood, randomThemeIndex);
+}
+

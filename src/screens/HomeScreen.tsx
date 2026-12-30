@@ -146,7 +146,7 @@ export function HomeScreen({
         <div className="h-0.5" />
 
         <p
-          className="text-center text-[15px] font-semibold leading-[22px]"
+          className="pl-[2px] text-center text-[15px] font-semibold leading-[22px]"
           style={{ color: palette.primary, letterSpacing: '2px' }}
         >
           Page {state.storyPosition.page}
@@ -203,7 +203,7 @@ export function HomeScreen({
             )}
 
             <p
-              className="font-display text-center font-normal"
+              className="font-display w-full text-center font-normal [text-wrap:balance]"
               style={{
                 color: palette.onBackground,
                 fontSize: `${fontSize}px`,

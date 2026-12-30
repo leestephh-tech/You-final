@@ -12,6 +12,14 @@ function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
 }
 
+const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
+
+function normalizeHexColor(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return HEX_COLOR_PATTERN.test(trimmed) ? trimmed.toUpperCase() : null;
+}
+
 function normalizePreferences(raw: Partial<AppPreferences> | null): AppPreferences {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_PREFERENCES, widgetStyle: { ...DEFAULT_PREFERENCES.widgetStyle } };
 
@@ -40,6 +48,7 @@ function normalizePreferences(raw: Partial<AppPreferences> | null): AppPreferenc
       cornerRadiusDp: clamp(Number(rawWidget?.cornerRadiusDp ?? 24) || 24, 0, 48),
       fontSizeSp: clamp(Number(rawWidget?.fontSizeSp ?? 16) || 16, 12, 22),
       shape,
+      bgColorHex: normalizeHexColor(rawWidget?.bgColorHex),
     },
   };
 }
@@ -112,6 +121,7 @@ export const preferencesStore = {
         cornerRadiusDp: clamp(style.cornerRadiusDp, 0, 48),
         fontSizeSp: clamp(style.fontSizeSp, 12, 22),
         shape: style.shape,
+        bgColorHex: normalizeHexColor(style.bgColorHex),
       },
     });
   },

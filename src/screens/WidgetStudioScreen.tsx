@@ -1,8 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Check, Smartphone } from 'lucide-react';
+import { Check, Plus, Smartphone } from 'lucide-react';
 import { HEART_MOOD_META, HeartMood, resolveMoodInvitation } from '../core/heartMood';
 import { WidgetShape, WidgetStyle } from '../data/models';
-import { autoContrastColorsFor, hexToRgba, YouPaletteSpec } from '../theme/palettes';
+import {
+  autoContrastColorsFor,
+  contrastInkForHex,
+  hexToRgba,
+  resolveWidgetColors,
+  WIDGET_COLOR_PRESETS,
+  YouPaletteSpec,
+} from '../theme/palettes';
 import { YouUiState } from '../types/uiState';
 import { HeartMoodIcon } from '../components/HeartMoodIcon';
 import { pinNativeWidget } from '../native/widgetBridge';
@@ -27,15 +34,34 @@ export function WidgetStudioScreen({
   }, [state.prefs.widgetStyle]);
 
   const previewMood = state.currentMood;
+  const previewBaseMood =
+    previewMood === HeartMood.SAD_RED_ALERT ? HeartMood.SAD_RED_ALERT : HeartMood.SMILE;
 
-  const { bg, ink } = autoContrastColorsFor(previewMood, state.prefs.randomThemeIndex);
+  const { bg, ink } = resolveWidgetColors(
+    previewBaseMood,
+    state.prefs.randomThemeIndex,
+    draft.bgColorHex,
+  );
+  const autoColor = autoContrastColorsFor(HeartMood.SMILE, state.prefs.randomThemeIndex);
+  const matchedPreset = WIDGET_COLOR_PRESETS.find((p) =>
+    p.bgHex === null ? draft.bgColorHex === null : p.bgHex === draft.bgColorHex,
+  );
+  const activeColorLabel = matchedPreset ? matchedPreset.label : draft.bgColorHex ?? 'Auto';
+  const isCustomColor = draft.bgColorHex !== null && !matchedPreset;
   const previewBg = hexToRgba(bg, draft.alphaPercent / 100);
   const borderRadiusPx =
     draft.shape === WidgetShape.PILL
-      ? 48
+      ? 74
       : draft.shape === WidgetShape.SOFT_SQUARE
         ? 10
         : draft.cornerRadiusDp;
+  const previewPadX =
+    draft.shape === WidgetShape.PILL
+      ? 40
+      : draft.shape === WidgetShape.SOFT_SQUARE
+        ? 20
+        : Math.round(20 + Math.max(0, draft.cornerRadiusDp - 16) * 0.5);
+  const previewPadY = draft.shape === WidgetShape.PILL ? 20 : 16;
 
   const previewText =
     previewMood === HeartMood.OPENED
@@ -70,10 +96,11 @@ export function WidgetStudioScreen({
           style={{ backgroundColor: hexToRgba(palette.surfaceVariant, 0.45) }}
         >
           <div
-            className="relative flex h-[148px] w-full flex-col items-center justify-center overflow-hidden px-5 py-4 transition-all duration-200"
+            className="relative flex min-h-[148px] w-full flex-col items-center justify-center overflow-hidden text-center transition-all duration-200"
             style={{
               backgroundColor: previewBg,
               borderRadius: `${borderRadiusPx}px`,
+              padding: `${previewPadY}px ${previewPadX}px`,
             }}
           >
             {HEART_MOOD_META[previewMood].usesRedAlertPulse && (
@@ -83,34 +110,30 @@ export function WidgetStudioScreen({
               />
             )}
 
-            <div className="relative z-10 flex w-full flex-col items-center justify-center">
-              <div className="flex items-center gap-1.5">
+            <div className="relative z-10 flex w-full flex-col items-center justify-center gap-2 text-center">
+              <div className="flex items-center justify-center gap-1.5">
                 <HeartMoodIcon mood={previewMood} size={20} />
                 <span
-                  className="text-[10px] font-medium uppercase tracking-[1.6px]"
+                  className="-mr-[1.6px] text-center text-[10px] font-medium uppercase leading-none tracking-[1.6px]"
                   style={{ color: hexToRgba(ink, 0.72) }}
                 >
                   YOU
                 </span>
               </div>
 
-              <div className="h-2.5" />
-
               <p
-                className="font-display line-clamp-3 text-center"
+                className="font-display w-full line-clamp-3 text-center [text-wrap:balance]"
                 style={{
                   color: ink,
                   fontSize: `${draft.fontSizeSp}px`,
-                  lineHeight: `${draft.fontSizeSp + 6}px`,
+                  lineHeight: `${Math.round(draft.fontSizeSp * 1.32)}px`,
                 }}
               >
                 {previewText}
               </p>
 
-              <div className="h-2" />
-
               <span
-                className="text-[10px] font-medium tracking-[0.8px]"
+                className="-mr-[0.8px] text-center text-[10px] font-medium leading-none tracking-[0.8px]"
                 style={{ color: hexToRgba(ink, 0.65) }}
               >
                 Chapitre {state.storyPosition.chapter} • Page {state.storyPosition.page}
@@ -118,6 +141,13 @@ export function WidgetStudioScreen({
             </div>
           </div>
         </div>
+
+        <p
+          className="-mt-2 text-center text-[11px]"
+          style={{ color: palette.onSurfaceMuted }}
+        >
+          Devient transparent après ouverture jusqu&apos;à la prochaine lettre.
+        </p>
 
         {/* Customization card */}
         <div
@@ -151,6 +181,82 @@ export function WidgetStudioScreen({
                 palette={palette}
                 onClick={() => setDraft((d) => ({ ...d, shape: WidgetShape.SOFT_SQUARE }))}
               />
+            </div>
+          </div>
+
+          {/* Color choices */}
+          <div className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between">
+              <span
+                className="text-[13px] font-medium leading-[18px] tracking-[0.2px]"
+                style={{ color: palette.onBackground }}
+              >
+                Couleur
+              </span>
+              <span className="text-[12px]" style={{ color: palette.onSurfaceMuted }}>
+                {activeColorLabel}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {WIDGET_COLOR_PRESETS.map((preset) => {
+                const selected = preset.bgHex === draft.bgColorHex;
+                const swatchBg = preset.bgHex ?? autoColor.bg;
+                const checkColor = contrastInkForHex(swatchBg);
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    title={preset.label}
+                    aria-label={preset.label}
+                    aria-pressed={selected}
+                    onClick={() => setDraft((d) => ({ ...d, bgColorHex: preset.bgHex }))}
+                    className="relative flex h-9 w-9 items-center justify-center rounded-full border transition-transform active:scale-95 cursor-pointer"
+                    style={{
+                      background:
+                        preset.bgHex === null
+                          ? `linear-gradient(135deg, ${autoColor.bg} 50%, ${palette.primary} 50%)`
+                          : swatchBg,
+                      borderColor: selected ? palette.primary : hexToRgba(palette.outline, 0.8),
+                      boxShadow: selected ? `0 0 0 2px ${palette.surface}, 0 0 0 4px ${palette.primary}` : 'none',
+                    }}
+                  >
+                    {selected && (
+                      <Check
+                        size={15}
+                        strokeWidth={2.75}
+                        style={{ color: preset.bgHex === null ? '#FFFFFF' : checkColor }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+
+              <label
+                title="Couleur personnalisée"
+                aria-label="Choisir une couleur personnalisée"
+                className="relative flex h-9 w-9 items-center justify-center rounded-full border transition-transform active:scale-95 cursor-pointer overflow-hidden"
+                style={{
+                  backgroundColor: isCustomColor && draft.bgColorHex ? draft.bgColorHex : 'transparent',
+                  borderColor: isCustomColor ? palette.primary : hexToRgba(palette.outline, 0.9),
+                  boxShadow: isCustomColor
+                    ? `0 0 0 2px ${palette.surface}, 0 0 0 4px ${palette.primary}`
+                    : 'none',
+                  color:
+                    isCustomColor && draft.bgColorHex
+                      ? contrastInkForHex(draft.bgColorHex)
+                      : palette.onSurfaceMuted,
+                }}
+              >
+                <input
+                  type="color"
+                  value={draft.bgColorHex ?? autoColor.bg}
+                  onChange={(e) =>
+                    setDraft((d) => ({ ...d, bgColorHex: e.target.value.toUpperCase() }))
+                  }
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                />
+                {isCustomColor ? <Check size={15} strokeWidth={2.75} /> : <Plus size={16} />}
+              </label>
             </div>
           </div>
 

@@ -81,24 +81,28 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:breakStrategy="balanced"
             android:ellipsize="end"
             android:fontFamily="serif"
             android:gravity="center"
             android:lineSpacingExtra="2dp"
             android:maxLines="6"
             android:text="Ouvre-moi ❤️"
+            android:textAlignment="center"
             android:textColor="#3A2825"
             android:textSize="16sp" />
 
         <TextView
             android:id="@+id/widget_footer_text"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:ellipsize="end"
             android:fontFamily="sans-serif"
+            android:gravity="center"
             android:maxLines="1"
             android:text="Chapitre 1 • Page 1"
+            android:textAlignment="center"
             android:textColor="#7A6560"
             android:textSize="10sp" />
     </LinearLayout>

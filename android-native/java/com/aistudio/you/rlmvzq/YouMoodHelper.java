@@ -160,12 +160,20 @@ public final class YouMoodHelper {
         int heartRes;
         String displayText;
         boolean redAlert = false;
+        boolean transparentMode = false;
 
         if ("SLEEP".equals(mood)) {
-            baseBg = Color.parseColor("#232533");
-            ink = Color.parseColor("#F4EAD3");
+            baseBg = Color.TRANSPARENT;
+            ink = Color.WHITE;
             heartRes = R.drawable.ic_heart_sleep;
             displayText = SLEEP_MESSAGE;
+            transparentMode = true;
+        } else if ("OPENED".equals(mood)) {
+            baseBg = Color.TRANSPARENT;
+            ink = Color.WHITE;
+            heartRes = R.drawable.ic_heart_smile;
+            displayText = savedMessage;
+            transparentMode = true;
         } else if ("SAD_RED_ALERT".equals(mood)) {
             baseBg = Color.parseColor("#FBE8EC");
             ink = Color.parseColor("#471722");
@@ -182,11 +190,6 @@ public final class YouMoodHelper {
             ink = parseColorSafe(p.getString(KEY_INK_COLOR, "#2C211E"), Color.parseColor("#2C211E"));
             heartRes = R.drawable.ic_heart_annoyed;
             displayText = "Tu ne m'as pas encore ouvert…";
-        } else if ("OPENED".equals(mood)) {
-            baseBg = parseColorSafe(p.getString(KEY_BG_COLOR, "#F6EFE9"), Color.parseColor("#F6EFE9"));
-            ink = parseColorSafe(p.getString(KEY_INK_COLOR, "#2C211E"), Color.parseColor("#2C211E"));
-            heartRes = R.drawable.ic_heart_smile;
-            displayText = savedMessage;
         } else {
             baseBg = parseColorSafe(p.getString(KEY_BG_COLOR, "#F6EFE9"), Color.parseColor("#F6EFE9"));
             ink = parseColorSafe(p.getString(KEY_INK_COLOR, "#2C211E"), Color.parseColor("#2C211E"));
@@ -194,19 +197,32 @@ public final class YouMoodHelper {
             displayText = "Ouvre-moi ❤️";
         }
 
+        float density = context.getResources().getDisplayMetrics().density;
         float radiusPx;
+        int padHDp;
+        int padVDp;
         if ("PILL".equals(shape)) {
-            radiusPx = 96f;
+            radiusPx = 100f;
+            padHDp = 36;
+            padVDp = 18;
         } else if ("SOFT_SQUARE".equals(shape)) {
             radiusPx = 22f;
+            padHDp = 18;
+            padVDp = 14;
         } else {
             radiusPx = Math.max(16f, Math.min(92f, cornerDp * 2f));
+            padHDp = 18 + Math.round(Math.max(0, cornerDp - 16) * 0.45f);
+            padVDp = 16;
         }
+        int padHPx = Math.round(padHDp * density);
+        int padVPx = Math.round(padVDp * density);
 
-        Bitmap bgBitmap = createRoundedBitmap(applyAlpha(baseBg, alphaPercent), radiusPx);
-        Bitmap redOff = createRoundedBitmap(Color.TRANSPARENT, radiusPx);
-        Bitmap redOn = createRoundedBitmap(Color.argb(92, 220, 38, 38), radiusPx);
-        int mutedInk = Color.argb(175, Color.red(ink), Color.green(ink), Color.blue(ink));
+        int mutedInk = transparentMode
+            ? Color.argb(215, 255, 255, 255)
+            : Color.argb(175, Color.red(ink), Color.green(ink), Color.blue(ink));
+        Bitmap bgBitmap = transparentMode ? null : createRoundedBitmap(applyAlpha(baseBg, alphaPercent), radiusPx);
+        Bitmap redOff = redAlert ? createRoundedBitmap(Color.TRANSPARENT, radiusPx) : null;
+        Bitmap redOn = redAlert ? createRoundedBitmap(Color.argb(92, 220, 38, 38), radiusPx) : null;
 
         Intent openIntent = new Intent(context, MainActivity.class);
         openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -216,9 +232,23 @@ public final class YouMoodHelper {
         }
         PendingIntent pendingOpen = PendingIntent.getActivity(context, 0, openIntent, flags);
 
+        int layoutId = transparentMode
+            ? R.layout.widget_you_layout_transparent
+            : R.layout.widget_you_layout;
+
         for (int widgetId : ids) {
-            RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_you_layout);
-            views.setImageViewBitmap(R.id.widget_background_image, bgBitmap);
+            RemoteViews views = new RemoteViews(context.getPackageName(), layoutId);
+            views.setViewPadding(R.id.widget_content, padHPx, padVPx, padHPx, padVPx);
+            if (!transparentMode) {
+                views.setImageViewBitmap(R.id.widget_background_image, bgBitmap);
+                if (redAlert) {
+                    views.setViewVisibility(R.id.widget_alert_flipper, View.VISIBLE);
+                    views.setImageViewBitmap(R.id.widget_red_filter_off, redOff);
+                    views.setImageViewBitmap(R.id.widget_red_filter_on, redOn);
+                } else {
+                    views.setViewVisibility(R.id.widget_alert_flipper, View.GONE);
+                }
+            }
             views.setImageViewResource(R.id.widget_heart_icon, heartRes);
             views.setTextViewText(R.id.widget_message_text, displayText);
             views.setTextViewText(R.id.widget_footer_text, footer);
@@ -230,14 +260,6 @@ public final class YouMoodHelper {
                 TypedValue.COMPLEX_UNIT_SP,
                 Math.max(12, Math.min(22, fontSp))
             );
-
-            if (redAlert) {
-                views.setViewVisibility(R.id.widget_alert_flipper, View.VISIBLE);
-                views.setImageViewBitmap(R.id.widget_red_filter_off, redOff);
-                views.setImageViewBitmap(R.id.widget_red_filter_on, redOn);
-            } else {
-                views.setViewVisibility(R.id.widget_alert_flipper, View.GONE);
-            }
 
             views.setOnClickPendingIntent(R.id.widget_root, pendingOpen);
             manager.updateAppWidget(widgetId, views);

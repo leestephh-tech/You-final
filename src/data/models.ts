@@ -55,6 +55,7 @@ export interface WidgetStyle {
   cornerRadiusDp: number;
   fontSizeSp: number;
   shape: WidgetShape;
+  bgColorHex: string | null;
 }
 
 export interface AppPreferences {
@@ -87,5 +88,6 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
     cornerRadiusDp: 24,
     fontSizeSp: 16,
     shape: WidgetShape.ROUNDED,
+    bgColorHex: null,
   },
 };

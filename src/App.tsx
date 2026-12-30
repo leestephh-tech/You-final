@@ -38,7 +38,7 @@ import {
   shouldSyncRemote,
   subscribeActiveDailyMessage,
 } from './data/remoteRepository';
-import { autoContrastColorsFor, hexToRgba, resolveYouPalette } from './theme/palettes';
+import { hexToRgba, resolveWidgetColors, resolveYouPalette } from './theme/palettes';
 import { YouUiState } from './types/uiState';
 import { syncNativeWidget } from './native/widgetBridge';
 import { YouHeartLogo } from './components/HeartMoodIcon';
@@ -413,7 +413,11 @@ export default function App() {
   // Keep native Android home screen widget and launcher mood icon synced inside the APK
   useEffect(() => {
     if (!uiState.isReady || !uiState.dailyContent) return;
-    const { bg, ink } = autoContrastColorsFor(uiState.currentMood, uiState.prefs.randomThemeIndex);
+    const { bg, ink } = resolveWidgetColors(
+      HeartMood.SMILE,
+      uiState.prefs.randomThemeIndex,
+      uiState.prefs.widgetStyle.bgColorHex,
+    );
     void syncNativeWidget({
       message: uiState.dailyContent.text,
       footer: `Chapitre ${uiState.storyPosition.chapter} • Page ${uiState.storyPosition.page}`,
@@ -424,7 +428,6 @@ export default function App() {
   }, [
     uiState.isReady,
     uiState.dailyContent,
-    uiState.currentMood,
     uiState.storyPosition.chapter,
     uiState.storyPosition.page,
     uiState.prefs.randomThemeIndex,
