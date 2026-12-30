@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import { CalendarPlus, CheckCheck, Eye, EyeOff, LogOut, RefreshCw, Send, Trash2 } from 'lucide-react';
 import { auth, googleProvider } from '../firebase';
 import {
@@ -7,9 +8,9 @@ import {
   deleteDailyMessage,
   EventCategory,
   isCurrentUserAdmin,
-  listAllCustomEvents,
-  listAllDailyMessages,
-  listReadReceipts,
+  listCustomEventsPage,
+  listDailyMessagesPage,
+  listReadReceiptsPage,
   MAX_EVENT_MESSAGE_LENGTH,
   MAX_EVENT_TITLE_LENGTH,
   MAX_MESSAGE_LENGTH,
@@ -19,6 +20,8 @@ import {
   RemoteDailyMessage,
   saveCustomEvent,
   saveDailyMessage,
+  toggleCustomEventVisibility,
+  toggleDailyMessageActive,
 } from '../data/remoteRepository';
 import { hexToRgba, YouPaletteSpec } from '../theme/palettes';
 
@@ -37,6 +40,40 @@ const CATEGORY_OPTIONS: Array<{ value: EventCategory; label: string }> = [
   { value: 'rencontre', label: 'Rencontre' },
 ];
 
+const WEB_EDITOR_URL =
+  'https://ais-pre-ndnmmqh7tcp4444om4bkwo-1063490871590.europe-west2.run.app';
+
+function isCapacitorNative(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  return Boolean(cap?.isNativePlatform?.());
+}
+
+function formatAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : '';
+
+  if (code === 'auth/unauthorized-domain') {
+    return "Ce domaine n'est pas autorisé dans Firebase Authentication (Authorized domains).";
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Fenêtre de connexion bloquée par le navigateur. Autorisez les pop-ups puis réessayez.';
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Connexion annulée.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return "La connexion Google n'est pas activée dans Firebase Authentication.";
+  }
+  if (code === 'auth/invalid-action-code' || msg.includes('requested action is invalid')) {
+    return "Connexion refusée par ce navigateur intégré. Ouvrez l'application dans Chrome pour vous connecter.";
+  }
+  return code ? `Connexion impossible (${code}).` : 'Connexion annulée ou impossible.';
+}
+
 export function RemoteAdminPanel({
   todayKey,
   palette,
@@ -47,16 +84,19 @@ export function RemoteAdminPanel({
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState<'receipts' | 'messages' | 'events' | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Daily message form
+  // Daily message form & pagination
   const [msgDateKey, setMsgDateKey] = useState(todayKey);
   const [msgTitle, setMsgTitle] = useState('');
   const [msgText, setMsgText] = useState('');
   const [savedMessages, setSavedMessages] = useState<RemoteDailyMessage[]>([]);
+  const [msgCursor, setMsgCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [msgHasMore, setMsgHasMore] = useState(false);
 
-  // Custom date form
+  // Custom date form & pagination
   const [evTitle, setEvTitle] = useState('');
   const [evCategory, setEvCategory] = useState<EventCategory>('personnel');
   const [evDay, setEvDay] = useState('1');
@@ -64,26 +104,89 @@ export function RemoteAdminPanel({
   const [evYear, setEvYear] = useState('');
   const [evNote, setEvNote] = useState('');
   const [savedEvents, setSavedEvents] = useState<RemoteCustomEvent[]>([]);
+  const [evCursor, setEvCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [evHasMore, setEvHasMore] = useState(false);
+
+  // Read receipts pagination
   const [readReceipts, setReadReceipts] = useState<ReadReceipt[]>([]);
+  const [receiptCursor, setReceiptCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(
+    null,
+  );
+  const [receiptHasMore, setReceiptHasMore] = useState(false);
 
   const refreshData = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [msgs, evs, receipts] = await Promise.all([
-        listAllDailyMessages(),
-        listAllCustomEvents(),
-        listReadReceipts(),
+      const [msgsPage, evsPage, receiptsPage] = await Promise.all([
+        listDailyMessagesPage(),
+        listCustomEventsPage(),
+        listReadReceiptsPage(),
       ]);
-      setSavedMessages(msgs);
-      setSavedEvents(evs);
-      setReadReceipts(receipts);
+      setSavedMessages(msgsPage.items);
+      setMsgCursor(msgsPage.cursor);
+      setMsgHasMore(msgsPage.hasMore);
+
+      setSavedEvents(evsPage.items.sort((a, b) => a.month - b.month || a.day - b.day));
+      setEvCursor(evsPage.cursor);
+      setEvHasMore(evsPage.hasMore);
+
+      setReadReceipts(receiptsPage.items);
+      setReceiptCursor(receiptsPage.cursor);
+      setReceiptHasMore(receiptsPage.hasMore);
     } catch {
       setErrorMsg('Impossible de charger les données en ligne.');
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const loadMoreReceipts = async () => {
+    if (!receiptCursor || loadingMore) return;
+    setLoadingMore('receipts');
+    try {
+      const page = await listReadReceiptsPage(undefined, receiptCursor);
+      setReadReceipts((prev) => [...prev, ...page.items]);
+      setReceiptCursor(page.cursor);
+      setReceiptHasMore(page.hasMore);
+    } catch {
+      setErrorMsg('Impossible de charger plus de confirmations.');
+    } finally {
+      setLoadingMore(null);
+    }
+  };
+
+  const loadMoreMessages = async () => {
+    if (!msgCursor || loadingMore) return;
+    setLoadingMore('messages');
+    try {
+      const page = await listDailyMessagesPage(undefined, msgCursor);
+      setSavedMessages((prev) => [...prev, ...page.items]);
+      setMsgCursor(page.cursor);
+      setMsgHasMore(page.hasMore);
+    } catch {
+      setErrorMsg('Impossible de charger plus de messages.');
+    } finally {
+      setLoadingMore(null);
+    }
+  };
+
+  const loadMoreEvents = async () => {
+    if (!evCursor || loadingMore) return;
+    setLoadingMore('events');
+    try {
+      const page = await listCustomEventsPage(undefined, evCursor);
+      setSavedEvents((prev) =>
+        [...prev, ...page.items].sort((a, b) => a.month - b.month || a.day - b.day),
+      );
+      setEvCursor(page.cursor);
+      setEvHasMore(page.hasMore);
+    } catch {
+      setErrorMsg('Impossible de charger plus de dates.');
+    } finally {
+      setLoadingMore(null);
+    }
+  };
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (u) => {
@@ -105,18 +208,39 @@ export function RemoteAdminPanel({
 
   const handleSignIn = async () => {
     setErrorMsg(null);
+    if (isCapacitorNative()) {
+      setErrorMsg(
+        "Google bloque la connexion pop-up dans l'APK WebView. Ouvrez le lien web dans Chrome pour vous connecter et publier (les changements s'affichent automatiquement ici).",
+      );
+      return;
+    }
     try {
       await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      setErrorMsg(formatAuthError(err));
+    }
+  };
+
+  const handleCopyWebUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(WEB_EDITOR_URL);
+      onToast('Lien web copié');
     } catch {
-      setErrorMsg('Connexion annulée ou impossible.');
+      onToast(WEB_EDITOR_URL);
     }
   };
 
   const handleSignOut = async () => {
     await signOut(auth);
     setSavedMessages([]);
+    setMsgCursor(null);
+    setMsgHasMore(false);
     setSavedEvents([]);
+    setEvCursor(null);
+    setEvHasMore(false);
     setReadReceipts([]);
+    setReceiptCursor(null);
+    setReceiptHasMore(false);
   };
 
   const handlePublishMessage = async (active: boolean) => {
@@ -127,13 +251,17 @@ export function RemoteAdminPanel({
     }
     setBusy(true);
     try {
-      await saveDailyMessage({
+      const saved = await saveDailyMessage({
         dateKey: msgDateKey,
         title: msgTitle,
         text: msgText,
         active,
       });
-      await refreshData();
+      setSavedMessages((prev) =>
+        [saved, ...prev.filter((m) => m.dateKey !== saved.dateKey)].sort((a, b) =>
+          b.dateKey.localeCompare(a.dateKey),
+        ),
+      );
       onRemoteChanged();
       onToast(active ? 'Message publié pour cette date' : 'Message désactivé');
       if (active) {
@@ -151,8 +279,10 @@ export function RemoteAdminPanel({
     setBusy(true);
     setErrorMsg(null);
     try {
-      await saveDailyMessage({ ...m, active: !m.active });
-      await refreshData();
+      const updated = await toggleDailyMessageActive(m, !m.active);
+      setSavedMessages((prev) =>
+        prev.map((item) => (item.dateKey === updated.dateKey ? updated : item)),
+      );
       onRemoteChanged();
       onToast(m.active ? 'Lettre locale rétablie' : 'Message réactivé');
     } catch {
@@ -167,7 +297,7 @@ export function RemoteAdminPanel({
     setErrorMsg(null);
     try {
       await deleteDailyMessage(dateKey);
-      await refreshData();
+      setSavedMessages((prev) => prev.filter((m) => m.dateKey !== dateKey));
       onRemoteChanged();
       onToast('Message supprimé');
     } catch {
@@ -186,17 +316,27 @@ export function RemoteAdminPanel({
       setErrorMsg('Indiquez un intitulé pour la date.');
       return;
     }
-    if (!Number.isInteger(day) || day < 1 || day > 31 || !Number.isInteger(month) || month < 1 || month > 12) {
+    if (
+      !Number.isInteger(day) ||
+      day < 1 ||
+      day > 31 ||
+      !Number.isInteger(month) ||
+      month < 1 ||
+      month > 12
+    ) {
       setErrorMsg('Jour ou mois invalide.');
       return;
     }
-    if (parsedYear !== undefined && (!Number.isInteger(parsedYear) || parsedYear < 1900 || parsedYear > 2200)) {
+    if (
+      parsedYear !== undefined &&
+      (!Number.isInteger(parsedYear) || parsedYear < 1900 || parsedYear > 2200)
+    ) {
       setErrorMsg('Année invalide.');
       return;
     }
     setBusy(true);
     try {
-      await saveCustomEvent({
+      const saved = await saveCustomEvent({
         title: evTitle,
         category: evCategory,
         month,
@@ -205,7 +345,11 @@ export function RemoteAdminPanel({
         message: evNote,
         visible: true,
       });
-      await refreshData();
+      setSavedEvents((prev) =>
+        [...prev.filter((item) => item.id !== saved.id), saved].sort(
+          (a, b) => a.month - b.month || a.day - b.day,
+        ),
+      );
       onRemoteChanged();
       onToast('Date ajoutée à Dates & moments');
       setEvTitle('');
@@ -222,19 +366,8 @@ export function RemoteAdminPanel({
     setBusy(true);
     setErrorMsg(null);
     try {
-      await saveCustomEvent({
-        id: ev.id,
-        title: ev.title,
-        category: (CATEGORY_OPTIONS.some((c) => c.value === ev.category)
-          ? ev.category
-          : 'personnel') as EventCategory,
-        month: ev.month,
-        day: ev.day,
-        year: ev.year,
-        message: ev.message,
-        visible: !ev.visible,
-      });
-      await refreshData();
+      const updated = await toggleCustomEventVisibility(ev, !ev.visible);
+      setSavedEvents((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
       onRemoteChanged();
     } catch {
       setErrorMsg('Action impossible.');
@@ -248,7 +381,7 @@ export function RemoteAdminPanel({
     setErrorMsg(null);
     try {
       await deleteCustomEvent(eventId);
-      await refreshData();
+      setSavedEvents((prev) => prev.filter((item) => item.id !== eventId));
       onRemoteChanged();
       onToast('Date supprimée');
     } catch {
@@ -279,6 +412,7 @@ export function RemoteAdminPanel({
   }
 
   if (!user) {
+    const inApk = isCapacitorNative();
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-4 px-4 py-12 text-center">
         <p
@@ -288,18 +422,30 @@ export function RemoteAdminPanel({
           Espace privé
         </p>
         <p className="max-w-sm text-[13px]" style={{ color: palette.onSurfaceMuted }}>
-          Connectez-vous pour remplacer un message pour un jour précis ou ajouter une date dans
-          Dates &amp; moments.
+          {inApk
+            ? "Dans l'APK, Google bloque la fenêtre de connexion. Ouvrez le lien ci-dessous dans Chrome pour publier un message ou une date : ils apparaîtront ici automatiquement."
+            : 'Connectez-vous pour remplacer un message pour un jour précis ou ajouter une date dans Dates & moments.'}
         </p>
-        <button
-          type="button"
-          onClick={handleSignIn}
-          className="rounded-full px-6 py-2.5 text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90"
-          style={{ backgroundColor: palette.primary, color: palette.onPrimary }}
-        >
-          Se connecter avec Google
-        </button>
-        {errorMsg && <p className="text-[12px] text-red-600">{errorMsg}</p>}
+        {inApk ? (
+          <button
+            type="button"
+            onClick={handleCopyWebUrl}
+            className="rounded-full px-6 py-2.5 text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90"
+            style={{ backgroundColor: palette.primary, color: palette.onPrimary }}
+          >
+            Copier le lien Chrome
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={handleSignIn}
+            className="rounded-full px-6 py-2.5 text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90"
+            style={{ backgroundColor: palette.primary, color: palette.onPrimary }}
+          >
+            Se connecter avec Google
+          </button>
+        )}
+        {errorMsg && <p className="max-w-sm text-[12px] text-red-600">{errorMsg}</p>}
       </div>
     );
   }
@@ -399,7 +545,7 @@ export function RemoteAdminPanel({
             Aucune lecture synchronisée pour l&apos;instant.
           </p>
         ) : (
-          <div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
+          <div className="flex max-h-48 flex-col gap-1.5 overflow-y-auto">
             {readReceipts.map((r) => (
               <div
                 key={r.dateKey}
@@ -412,6 +558,17 @@ export function RemoteAdminPanel({
                 <span style={{ color: palette.onBackground }}>Lu le {r.localTimeLabel}</span>
               </div>
             ))}
+            {receiptHasMore && (
+              <button
+                type="button"
+                disabled={loadingMore === 'receipts'}
+                onClick={() => void loadMoreReceipts()}
+                className="mt-1 self-center rounded-full border px-4 py-1 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                style={{ borderColor: palette.outline, color: palette.primary }}
+              >
+                {loadingMore === 'receipts' ? 'Chargement…' : 'Charger plus'}
+              </button>
+            )}
           </div>
         )}
       </section>
@@ -498,10 +655,7 @@ export function RemoteAdminPanel({
                     >
                       {m.dateKey}
                     </span>
-                    <span
-                      className="text-[11px]"
-                      style={{ color: palette.onSurfaceMuted }}
-                    >
+                    <span className="text-[11px]" style={{ color: palette.onSurfaceMuted }}>
                       {m.active ? 'Actif' : 'Désactivé'}
                     </span>
                   </div>
@@ -536,6 +690,17 @@ export function RemoteAdminPanel({
                 </div>
               </div>
             ))}
+            {msgHasMore && (
+              <button
+                type="button"
+                disabled={loadingMore === 'messages'}
+                onClick={() => void loadMoreMessages()}
+                className="mt-1 self-center rounded-full border px-4 py-1 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                style={{ borderColor: palette.outline, color: palette.primary }}
+              >
+                {loadingMore === 'messages' ? 'Chargement…' : 'Charger plus'}
+              </button>
+            )}
           </div>
         )}
       </section>
@@ -638,7 +803,10 @@ export function RemoteAdminPanel({
                 style={{ backgroundColor: hexToRgba(palette.surfaceVariant, 0.45) }}
               >
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-[13px] font-semibold" style={{ color: palette.onBackground }}>
+                  <p
+                    className="truncate text-[13px] font-semibold"
+                    style={{ color: palette.onBackground }}
+                  >
                     {ev.title}
                   </p>
                   <p className="text-[11px]" style={{ color: palette.onSurfaceMuted }}>
@@ -670,6 +838,17 @@ export function RemoteAdminPanel({
                 </div>
               </div>
             ))}
+            {evHasMore && (
+              <button
+                type="button"
+                disabled={loadingMore === 'events'}
+                onClick={() => void loadMoreEvents()}
+                className="mt-1 self-center rounded-full border px-4 py-1 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                style={{ borderColor: palette.outline, color: palette.primary }}
+              >
+                {loadingMore === 'events' ? 'Chargement…' : 'Charger plus'}
+              </button>
+            )}
           </div>
         )}
       </section>

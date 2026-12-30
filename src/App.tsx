@@ -29,11 +29,13 @@ import {
   fetchActiveDailyMessage,
   fetchVisibleCustomEvents,
   flushPendingReadReceipts,
+  markRemoteSynced,
   readCachedDailyMessage,
   readCachedEvents,
   recordLocalReadReceipt,
   RemoteCustomEvent,
   RemoteDailyMessage,
+  shouldSyncRemote,
 } from './data/remoteRepository';
 import { hexToRgba, resolveYouPalette } from './theme/palettes';
 import { YouUiState } from './types/uiState';
@@ -50,7 +52,7 @@ const RemoteEditorScreen = lazy(() =>
   import('./screens/RemoteEditorScreen').then((m) => ({ default: m.RemoteEditorScreen })),
 );
 
-const SYNC_THROTTLE_MS = 5 * 60 * 1000;
+const SYNC_THROTTLE_MS = 15 * 60 * 1000;
 
 type YouTab = 'today' | 'story' | 'widget' | 'settings';
 
@@ -160,7 +162,6 @@ export default function App() {
   const specialsRef = useRef<SpecialMessagesBundle | null>(null);
   const remoteMsgRef = useRef<RemoteDailyMessage | null>(null);
   const remoteEventsRef = useRef<RemoteCustomEvent[]>([]);
-  const lastSyncMsRef = useRef<number>(0);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const [uiState, setUiState] = useState<YouUiState>(() => {
@@ -210,18 +211,27 @@ export default function App() {
     );
   }, []);
 
+  const applyLocalRemoteCache = useCallback(() => {
+    const now = Date.now();
+    const todayKey = TianjinClock.todayKey(now);
+    remoteMsgRef.current = readCachedDailyMessage(todayKey);
+    remoteEventsRef.current = readCachedEvents();
+    if (specialsRef.current) {
+      recompute(preferencesStore.load(), now);
+    }
+  }, [recompute]);
+
   const syncRemote = useCallback(
     async (todayKey: string, force: boolean = false) => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      const now = Date.now();
-      if (!force && now - lastSyncMsRef.current < SYNC_THROTTLE_MS) return;
-      lastSyncMsRef.current = now;
+      await flushPendingReadReceipts();
+      if (!force && !shouldSyncRemote(todayKey, SYNC_THROTTLE_MS)) return;
 
-      const [, msg, evs] = await Promise.all([
-        flushPendingReadReceipts(),
+      const [msg, evs] = await Promise.all([
         fetchActiveDailyMessage(todayKey),
         fetchVisibleCustomEvents(),
       ]);
+      markRemoteSynced(todayKey);
       remoteMsgRef.current = msg;
       remoteEventsRef.current = evs;
       if (specialsRef.current) {
@@ -231,7 +241,7 @@ export default function App() {
     [recompute],
   );
 
-  // Load embedded JSON library, cached remote state, record local receipt, and refresh once
+  // Load embedded JSON library, cached remote state, record local receipt, and refresh when stale
   useEffect(() => {
     let active = true;
 
@@ -265,8 +275,8 @@ export default function App() {
         ),
       );
 
-      // Single lightweight remote check + receipt flush after immediate local render
-      void syncRemote(todayKey, true);
+      // Flush queued receipts and refresh from Firestore only if cache is stale or day changed
+      void syncRemote(todayKey, false);
     }
 
     boot();
@@ -539,7 +549,7 @@ export default function App() {
               state={uiState}
               palette={palette}
               onClose={() => setShowCreatorVault(false)}
-              onRemoteChanged={() => void syncRemote(TianjinClock.todayKey(Date.now()), true)}
+              onRemoteChanged={applyLocalRemoteCache}
               onToast={showToast}
             />
           </Suspense>
@@ -561,7 +571,7 @@ export default function App() {
               todayKey={uiState.todayKey}
               palette={palette}
               onClose={() => setShowRemoteEditor(false)}
-              onRemoteChanged={() => void syncRemote(TianjinClock.todayKey(Date.now()), true)}
+              onRemoteChanged={applyLocalRemoteCache}
               onToast={showToast}
             />
           </Suspense>

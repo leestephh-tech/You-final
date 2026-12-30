@@ -52,6 +52,15 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+
+      - name: Apply You launcher icon
+        run: |
+          if [ -d android-res ]; then
+            rm -f android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml
+            rm -f android/app/src/main/res/drawable/ic_launcher_background.xml
+            rm -f android/app/src/main/res/values/ic_launcher_background.xml
+            cp -rf android-res/* android/app/src/main/res/
+          fi
           if [ -n "${ANDROID_HOME:-}" ]; then
             echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           fi

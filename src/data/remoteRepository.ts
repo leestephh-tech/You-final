@@ -2,20 +2,27 @@ import {
   collection,
   deleteDoc,
   doc,
+  DocumentData,
+  documentId,
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
+  QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
+  updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { User } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { StoryEventDisplay } from './models';
 
 export const ADMIN_EMAIL = 'leestephan73@gmail.com';
-export const DATE_KEY_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+export const DATE_KEY_PATTERN = /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
 export const MAX_MESSAGE_LENGTH = 2000;
 export const MAX_TITLE_LENGTH = 80;
 export const MAX_EVENT_TITLE_LENGTH = 100;
@@ -47,11 +54,47 @@ export interface ReadReceipt {
   localTimeLabel: string;
 }
 
+export interface PaginatedResult<T> {
+  items: T[];
+  cursor: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
 const CACHE_MSG_PREFIX = 'you_remote_msg_v1_';
 const CACHE_EVENTS_KEY = 'you_remote_events_v1';
+const LAST_SYNC_KEY = 'you_remote_last_sync_v1';
 const PENDING_RECEIPTS_KEY = 'you_pending_receipts_v1';
 const SYNCED_RECEIPT_DAYS_KEY = 'you_synced_receipt_days_v1';
 const MAX_LOCAL_RECEIPTS = 30;
+const MESSAGES_PAGE_SIZE = 20;
+const EVENTS_PAGE_SIZE = 25;
+const RECEIPTS_PAGE_SIZE = 20;
+
+interface LastSyncMeta {
+  dateKey: string;
+  syncedAtMs: number;
+}
+
+export function shouldSyncRemote(todayKey: string, throttleMs: number): boolean {
+  try {
+    const raw = localStorage.getItem(LAST_SYNC_KEY);
+    if (!raw) return true;
+    const parsed = JSON.parse(raw) as Partial<LastSyncMeta>;
+    if (parsed.dateKey !== todayKey || typeof parsed.syncedAtMs !== 'number') return true;
+    return Date.now() - parsed.syncedAtMs >= throttleMs;
+  } catch {
+    return true;
+  }
+}
+
+export function markRemoteSynced(todayKey: string): void {
+  try {
+    const meta: LastSyncMeta = { dateKey: todayKey, syncedAtMs: Date.now() };
+    localStorage.setItem(LAST_SYNC_KEY, JSON.stringify(meta));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export function readCachedDailyMessage(dateKey: string): RemoteDailyMessage | null {
   try {
@@ -64,9 +107,26 @@ export function readCachedDailyMessage(dateKey: string): RemoteDailyMessage | nu
   }
 }
 
+function pruneOldCachedMessages(keepDateKey: string): void {
+  try {
+    const keepKey = `${CACHE_MSG_PREFIX}${keepDateKey}`;
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(CACHE_MSG_PREFIX) && k !== keepKey) {
+        toRemove.push(k);
+      }
+    }
+    toRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function writeCachedDailyMessage(dateKey: string, msg: RemoteDailyMessage | null): void {
   try {
     if (msg && msg.active) {
+      pruneOldCachedMessages(dateKey);
       localStorage.setItem(`${CACHE_MSG_PREFIX}${dateKey}`, JSON.stringify(msg));
     } else {
       localStorage.removeItem(`${CACHE_MSG_PREFIX}${dateKey}`);
@@ -95,6 +155,55 @@ function writeCachedEvents(events: RemoteCustomEvent[]): void {
   }
 }
 
+function upsertCachedEvent(event: RemoteCustomEvent): void {
+  const current = readCachedEvents();
+  const next = current.filter((item) => item.id !== event.id);
+  if (event.visible) {
+    next.push(event);
+  }
+  writeCachedEvents(next);
+}
+
+function removeCachedEvent(eventId: string): void {
+  const current = readCachedEvents();
+  const next = current.filter((item) => item.id !== eventId);
+  writeCachedEvents(next);
+}
+
+function mapDocToDailyMessage(d: QueryDocumentSnapshot<DocumentData>): RemoteDailyMessage {
+  const data = d.data();
+  return {
+    dateKey: String(data.dateKey ?? d.id),
+    title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : undefined,
+    text: String(data.text ?? ''),
+    active: Boolean(data.active),
+  };
+}
+
+function mapDocToCustomEvent(d: QueryDocumentSnapshot<DocumentData>): RemoteCustomEvent {
+  const data = d.data();
+  return {
+    id: d.id,
+    title: String(data.title ?? ''),
+    category: String(data.category ?? 'personnel'),
+    month: Number(data.month ?? 1),
+    day: Number(data.day ?? 1),
+    year: typeof data.year === 'number' ? data.year : undefined,
+    message:
+      typeof data.message === 'string' && data.message.trim() ? data.message.trim() : undefined,
+    visible: Boolean(data.visible),
+  };
+}
+
+function mapDocToReadReceipt(d: QueryDocumentSnapshot<DocumentData>): ReadReceipt {
+  const data = d.data();
+  return {
+    dateKey: String(data.dateKey ?? d.id),
+    readAtIso: String(data.readAtIso ?? ''),
+    localTimeLabel: String(data.localTimeLabel ?? data.dateKey ?? d.id),
+  };
+}
+
 export async function isCurrentUserAdmin(user: User | null): Promise<boolean> {
   if (!user) return false;
   if (user.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL) {
@@ -114,7 +223,6 @@ export async function isCurrentUserAdmin(user: User | null): Promise<boolean> {
  */
 export async function fetchActiveDailyMessage(dateKey: string): Promise<RemoteDailyMessage | null> {
   if (!DATE_KEY_PATTERN.test(dateKey)) return null;
-  const path = `dailyMessages/${dateKey}`;
   try {
     const snap = await getDoc(doc(db, 'dailyMessages', dateKey));
     if (!snap.exists()) {
@@ -131,36 +239,20 @@ export async function fetchActiveDailyMessage(dateKey: string): Promise<RemoteDa
     writeCachedDailyMessage(dateKey, msg);
     return msg.active && msg.text.length > 0 ? msg : null;
   } catch {
-    // Graceful offline fallback: keep cached value or fall back to local letter
     return readCachedDailyMessage(dateKey);
   }
 }
 
 /**
  * Lightweight bounded query for visible custom dates.
+ * Uses only the built-in single-field index on `visible` so it never fails with missing-index errors.
  * Falls back cleanly to last cached list when offline.
  */
 export async function fetchVisibleCustomEvents(): Promise<RemoteCustomEvent[]> {
   try {
-    const q = query(
-      collection(db, 'events'),
-      where('visible', '==', true),
-      limit(50),
-    );
+    const q = query(collection(db, 'events'), where('visible', '==', true), limit(50));
     const snap = await getDocs(q);
-    const events: RemoteCustomEvent[] = snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        title: String(data.title ?? ''),
-        category: String(data.category ?? 'personnel'),
-        month: Number(data.month ?? 1),
-        day: Number(data.day ?? 1),
-        year: typeof data.year === 'number' ? data.year : undefined,
-        message: typeof data.message === 'string' && data.message.trim() ? data.message.trim() : undefined,
-        visible: Boolean(data.visible),
-      };
-    });
+    const events = snap.docs.map(mapDocToCustomEvent);
     writeCachedEvents(events);
     return events;
   } catch {
@@ -168,29 +260,31 @@ export async function fetchVisibleCustomEvents(): Promise<RemoteCustomEvent[]> {
   }
 }
 
-// --- Admin operations ---
+// --- Admin operations (cursor-paginated, zero unnecessary reads) ---
 
-export async function listAllDailyMessages(): Promise<RemoteDailyMessage[]> {
+export async function listDailyMessagesPage(
+  pageSize: number = MESSAGES_PAGE_SIZE,
+  cursor: QueryDocumentSnapshot<DocumentData> | null = null,
+): Promise<PaginatedResult<RemoteDailyMessage>> {
   const path = 'dailyMessages';
   try {
-    const snap = await getDocs(query(collection(db, path), limit(50)));
-    return snap.docs
-      .map((d) => {
-        const data = d.data();
-        return {
-          dateKey: String(data.dateKey ?? d.id),
-          title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : undefined,
-          text: String(data.text ?? ''),
-          active: Boolean(data.active),
-        };
-      })
-      .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+    const constraints = cursor
+      ? [orderBy(documentId(), 'desc'), startAfter(cursor), limit(pageSize + 1)]
+      : [orderBy(documentId(), 'desc'), limit(pageSize + 1)];
+    const snap = await getDocs(query(collection(db, path), ...constraints));
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    return {
+      items: docs.map(mapDocToDailyMessage),
+      cursor: docs.length > 0 ? docs[docs.length - 1] : null,
+      hasMore,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
 
-export async function saveDailyMessage(input: RemoteDailyMessage): Promise<void> {
+export async function saveDailyMessage(input: RemoteDailyMessage): Promise<RemoteDailyMessage> {
   const user = auth.currentUser;
   if (!user) throw new Error('Non connecté.');
 
@@ -216,12 +310,46 @@ export async function saveDailyMessage(input: RemoteDailyMessage): Promise<void>
     payload.title = title;
   }
 
+  const saved: RemoteDailyMessage = {
+    dateKey,
+    title: title || undefined,
+    text,
+    active: input.active,
+  };
+
   const path = `dailyMessages/${dateKey}`;
   try {
     await setDoc(doc(db, 'dailyMessages', dateKey), payload);
-    writeCachedDailyMessage(dateKey, input.active ? { dateKey, text, title: title || undefined, active: true } : null);
+    writeCachedDailyMessage(dateKey, saved.active ? saved : null);
+    return saved;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Targeted partial update for toggling a message's active flag without overwriting content.
+ */
+export async function toggleDailyMessageActive(
+  msg: RemoteDailyMessage,
+  nextActive: boolean,
+): Promise<RemoteDailyMessage> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Non connecté.');
+  if (msg.active === nextActive) return msg;
+
+  const path = `dailyMessages/${msg.dateKey}`;
+  try {
+    await updateDoc(doc(db, 'dailyMessages', msg.dateKey), {
+      active: nextActive,
+      updatedAt: serverTimestamp(),
+      updatedBy: user.uid,
+    });
+    const updated: RemoteDailyMessage = { ...msg, active: nextActive };
+    writeCachedDailyMessage(updated.dateKey, updated.active ? updated : null);
+    return updated;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -235,28 +363,23 @@ export async function deleteDailyMessage(dateKey: string): Promise<void> {
   }
 }
 
-export async function listAllCustomEvents(): Promise<RemoteCustomEvent[]> {
+export async function listCustomEventsPage(
+  pageSize: number = EVENTS_PAGE_SIZE,
+  cursor: QueryDocumentSnapshot<DocumentData> | null = null,
+): Promise<PaginatedResult<RemoteCustomEvent>> {
   const path = 'events';
   try {
-    const snap = await getDocs(query(collection(db, path), limit(100)));
-    return snap.docs
-      .map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          title: String(data.title ?? ''),
-          category: String(data.category ?? 'personnel'),
-          month: Number(data.month ?? 1),
-          day: Number(data.day ?? 1),
-          year: typeof data.year === 'number' ? data.year : undefined,
-          message:
-            typeof data.message === 'string' && data.message.trim()
-              ? data.message.trim()
-              : undefined,
-          visible: Boolean(data.visible),
-        };
-      })
-      .sort((a, b) => a.month - b.month || a.day - b.day);
+    const constraints = cursor
+      ? [orderBy(documentId(), 'asc'), startAfter(cursor), limit(pageSize + 1)]
+      : [orderBy(documentId(), 'asc'), limit(pageSize + 1)];
+    const snap = await getDocs(query(collection(db, path), ...constraints));
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    return {
+      items: docs.map(mapDocToCustomEvent),
+      cursor: docs.length > 0 ? docs[docs.length - 1] : null,
+      hasMore,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -271,7 +394,7 @@ export async function saveCustomEvent(input: {
   year?: number;
   message?: string;
   visible: boolean;
-}): Promise<void> {
+}): Promise<RemoteCustomEvent> {
   const user = auth.currentUser;
   if (!user) throw new Error('Non connecté.');
 
@@ -298,19 +421,66 @@ export async function saveCustomEvent(input: {
     updatedBy: user.uid,
   };
 
-  if (typeof input.year === 'number' && Number.isInteger(input.year) && input.year >= 1900 && input.year <= 2200) {
+  let savedYear: number | undefined;
+  if (
+    typeof input.year === 'number' &&
+    Number.isInteger(input.year) &&
+    input.year >= 1900 &&
+    input.year <= 2200
+  ) {
     payload.year = input.year;
+    savedYear = input.year;
   }
+
   const message = input.message?.trim().slice(0, MAX_EVENT_MESSAGE_LENGTH) ?? '';
   if (message.length > 0) {
     payload.message = message;
   }
 
+  const saved: RemoteCustomEvent = {
+    id: eventId,
+    title,
+    category,
+    month,
+    day,
+    year: savedYear,
+    message: message || undefined,
+    visible: input.visible,
+  };
+
   const path = `events/${eventId}`;
   try {
     await setDoc(doc(db, 'events', eventId), payload);
+    upsertCachedEvent(saved);
+    return saved;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Targeted partial update for toggling event visibility without overwriting other fields.
+ */
+export async function toggleCustomEventVisibility(
+  ev: RemoteCustomEvent,
+  nextVisible: boolean,
+): Promise<RemoteCustomEvent> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Non connecté.');
+  if (ev.visible === nextVisible) return ev;
+
+  const path = `events/${ev.id}`;
+  try {
+    await updateDoc(doc(db, 'events', ev.id), {
+      visible: nextVisible,
+      updatedAt: serverTimestamp(),
+      updatedBy: user.uid,
+    });
+    const updated: RemoteCustomEvent = { ...ev, visible: nextVisible };
+    upsertCachedEvent(updated);
+    return updated;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -318,12 +488,13 @@ export async function deleteCustomEvent(eventId: string): Promise<void> {
   const path = `events/${eventId}`;
   try {
     await deleteDoc(doc(db, 'events', eventId));
+    removeCachedEvent(eventId);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-// --- Offline-queued, deduplicated read receipts (1 tiny write max per day) ---
+// --- Offline-queued, deduplicated, batched read receipts (1 tiny write max per day) ---
 
 function readPendingReceipts(): ReadReceipt[] {
   try {
@@ -359,13 +530,16 @@ function readSyncedDays(): string[] {
   }
 }
 
-function markDaySynced(dateKey: string): void {
+function markDaysSynced(dateKeys: string[]): void {
+  if (dateKeys.length === 0) return;
   try {
     const days = readSyncedDays();
-    if (!days.includes(dateKey)) {
-      days.push(dateKey);
-      localStorage.setItem(SYNCED_RECEIPT_DAYS_KEY, JSON.stringify(days.slice(-MAX_LOCAL_RECEIPTS)));
+    for (const key of dateKeys) {
+      if (!days.includes(key)) {
+        days.push(key);
+      }
     }
+    localStorage.setItem(SYNCED_RECEIPT_DAYS_KEY, JSON.stringify(days.slice(-MAX_LOCAL_RECEIPTS)));
   } catch {
     // Ignore storage errors
   }
@@ -393,8 +567,8 @@ export function recordLocalReadReceipt(dateKey: string, nowMillis: number = Date
 
   pending.push({
     dateKey,
-    readAtIso: new Date(nowMillis).toISOString().slice(0, 32),
-    localTimeLabel: formatReceiptLocalLabel(nowMillis).slice(0, 40),
+    readAtIso: new Date(nowMillis).toISOString(),
+    localTimeLabel: formatReceiptLocalLabel(nowMillis),
   });
   writePendingReceipts(pending);
 }
@@ -403,7 +577,8 @@ let flushInFlight = false;
 
 /**
  * Flushes any queued offline read receipts once online.
- * Strictly deduplicated (1 write per day max) and silent when offline.
+ * Batches multiple queued days into a single atomic writeBatch; falls back per-doc
+ * if one day already existed on the server (write-once rule).
  */
 export async function flushPendingReadReceipts(): Promise<void> {
   if (flushInFlight) return;
@@ -413,7 +588,35 @@ export async function flushPendingReadReceipts(): Promise<void> {
 
   flushInFlight = true;
   try {
+    if (pending.length > 1) {
+      try {
+        const batch = writeBatch(db);
+        for (const item of pending) {
+          batch.set(doc(db, 'readReceipts', item.dateKey), {
+            dateKey: item.dateKey,
+            readAtIso: item.readAtIso,
+            localTimeLabel: item.localTimeLabel,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        markDaysSynced(pending.map((item) => item.dateKey));
+        writePendingReceipts([]);
+        return;
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        // Only fall back to individual writes when a duplicate/permission conflict occurred
+        if (code !== 'permission-denied' && code !== 'already-exists') {
+          return;
+        }
+      }
+    }
+
     const remaining: ReadReceipt[] = [];
+    const synced: string[] = [];
     for (const item of pending) {
       try {
         await setDoc(doc(db, 'readReceipts', item.dateKey), {
@@ -422,40 +625,43 @@ export async function flushPendingReadReceipts(): Promise<void> {
           localTimeLabel: item.localTimeLabel,
           updatedAt: serverTimestamp(),
         });
-        markDaySynced(item.dateKey);
+        synced.push(item.dateKey);
       } catch (err) {
         const code =
           typeof err === 'object' && err !== null && 'code' in err
             ? String((err as { code?: unknown }).code)
             : '';
-        // If already created on server (write-once rule blocks overwrite), mark synced to stop retrying
         if (code === 'permission-denied' || code === 'already-exists') {
-          markDaySynced(item.dateKey);
+          synced.push(item.dateKey);
         } else {
           remaining.push(item);
         }
       }
     }
+    markDaysSynced(synced);
     writePendingReceipts(remaining);
   } finally {
     flushInFlight = false;
   }
 }
 
-export async function listReadReceipts(): Promise<ReadReceipt[]> {
+export async function listReadReceiptsPage(
+  pageSize: number = RECEIPTS_PAGE_SIZE,
+  cursor: QueryDocumentSnapshot<DocumentData> | null = null,
+): Promise<PaginatedResult<ReadReceipt>> {
   const path = 'readReceipts';
   try {
-    const snap = await getDocs(query(collection(db, path), limit(30)));
-    return snap.docs
-      .map((d) => {
-        const data = d.data();
-        return {
-          dateKey: String(data.dateKey ?? d.id),
-          readAtIso: String(data.readAtIso ?? ''),
-          localTimeLabel: String(data.localTimeLabel ?? data.dateKey ?? d.id),
-        };
-      })
-      .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+    const constraints = cursor
+      ? [orderBy(documentId(), 'desc'), startAfter(cursor), limit(pageSize + 1)]
+      : [orderBy(documentId(), 'desc'), limit(pageSize + 1)];
+    const snap = await getDocs(query(collection(db, path), ...constraints));
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    return {
+      items: docs.map(mapDocToReadReceipt),
+      cursor: docs.length > 0 ? docs[docs.length - 1] : null,
+      hasMore,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
