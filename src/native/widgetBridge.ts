@@ -12,6 +12,7 @@ interface YouWidgetNativePlugin {
     inkColor: string;
   }): Promise<{ ok?: boolean }>;
   pinWidget(): Promise<{ supported?: boolean }>;
+  openExternalUrl(payload: { url: string }): Promise<{ opened?: boolean }>;
 }
 
 function getNativeWidgetPlugin(): YouWidgetNativePlugin | null {
@@ -61,5 +62,16 @@ export async function pinNativeWidget(): Promise<'pinned' | 'unsupported' | 'web
     return res?.supported ? 'pinned' : 'unsupported';
   } catch {
     return 'unsupported';
+  }
+}
+
+export async function openExternalUrlInBrowser(url: string): Promise<boolean> {
+  const plugin = getNativeWidgetPlugin();
+  if (!plugin?.openExternalUrl) return false;
+  try {
+    const res = await plugin.openExternalUrl({ url });
+    return Boolean(res?.opened);
+  } catch {
+    return false;
   }
 }

@@ -1,11 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
-import { CalendarPlus, CheckCheck, Eye, EyeOff, LogOut, RefreshCw, Send, Trash2 } from 'lucide-react';
+import {
+  CalendarPlus,
+  CheckCheck,
+  Eye,
+  EyeOff,
+  LogOut,
+  Pencil,
+  RefreshCw,
+  Send,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { auth, googleProvider } from '../firebase';
 import {
   deleteCustomEvent,
   deleteDailyMessage,
+  deleteReadReceipt,
   EventCategory,
   isCurrentUserAdmin,
   listCustomEventsPage,
@@ -23,6 +35,7 @@ import {
   toggleCustomEventVisibility,
   toggleDailyMessageActive,
 } from '../data/remoteRepository';
+import { openExternalUrlInBrowser } from '../native/widgetBridge';
 import { hexToRgba, YouPaletteSpec } from '../theme/palettes';
 
 interface RemoteAdminPanelProps {
@@ -43,10 +56,12 @@ const CATEGORY_OPTIONS: Array<{ value: EventCategory; label: string }> = [
 const WEB_EDITOR_URL =
   'https://ais-pre-ndnmmqh7tcp4444om4bkwo-1063490871590.europe-west2.run.app';
 
-function isCapacitorNative(): boolean {
+function isAndroidApkWebView(): boolean {
   if (typeof window === 'undefined') return false;
   const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
-  return Boolean(cap?.isNativePlatform?.());
+  if (cap?.isNativePlatform?.() === true) return true;
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  return /; wv\)/i.test(ua) && /Android/i.test(ua);
 }
 
 function formatAuthError(err: unknown): string {
@@ -89,14 +104,18 @@ export function RemoteAdminPanel({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Daily message form & pagination
+  const [editingMsgDateKey, setEditingMsgDateKey] = useState<string | null>(null);
   const [msgDateKey, setMsgDateKey] = useState(todayKey);
   const [msgTitle, setMsgTitle] = useState('');
   const [msgText, setMsgText] = useState('');
+  const [msgActiveDraft, setMsgActiveDraft] = useState(true);
   const [savedMessages, setSavedMessages] = useState<RemoteDailyMessage[]>([]);
   const [msgCursor, setMsgCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [msgHasMore, setMsgHasMore] = useState(false);
 
   // Custom date form & pagination
+  const [editingEventId, setEditingEventId] = useState<string | null>(null);
+  const [editingEventVisible, setEditingEventVisible] = useState(true);
   const [evTitle, setEvTitle] = useState('');
   const [evCategory, setEvCategory] = useState<EventCategory>('personnel');
   const [evDay, setEvDay] = useState('1');
@@ -208,10 +227,36 @@ export function RemoteAdminPanel({
 
   const handleSignIn = async () => {
     setErrorMsg(null);
+    if (isAndroidApkWebView()) {
+      await handleOpenInBrowser();
+      return;
+    }
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       setErrorMsg(formatAuthError(err));
+    }
+  };
+
+  const handleOpenInBrowser = async () => {
+    setErrorMsg(null);
+    const opened = await openExternalUrlInBrowser(WEB_EDITOR_URL);
+    if (!opened) {
+      try {
+        await navigator.clipboard.writeText(WEB_EDITOR_URL);
+        onToast('Lien copié — colle-le dans Chrome');
+      } catch {
+        setErrorMsg(WEB_EDITOR_URL);
+      }
+    }
+  };
+
+  const handleCopyWebUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(WEB_EDITOR_URL);
+      onToast('Lien web copié');
+    } catch {
+      onToast(WEB_EDITOR_URL);
     }
   };
 
@@ -228,6 +273,23 @@ export function RemoteAdminPanel({
     setReceiptHasMore(false);
   };
 
+  const resetMessageForm = () => {
+    setEditingMsgDateKey(null);
+    setMsgDateKey(todayKey);
+    setMsgTitle('');
+    setMsgText('');
+    setMsgActiveDraft(true);
+  };
+
+  const handleStartEditMessage = (m: RemoteDailyMessage) => {
+    setErrorMsg(null);
+    setEditingMsgDateKey(m.dateKey);
+    setMsgDateKey(m.dateKey);
+    setMsgTitle(m.title ?? '');
+    setMsgText(m.text);
+    setMsgActiveDraft(m.active);
+  };
+
   const handlePublishMessage = async (active: boolean) => {
     setErrorMsg(null);
     if (!msgText.trim()) {
@@ -236,8 +298,9 @@ export function RemoteAdminPanel({
     }
     setBusy(true);
     try {
+      const targetDateKey = editingMsgDateKey ?? msgDateKey;
       const saved = await saveDailyMessage({
-        dateKey: msgDateKey,
+        dateKey: targetDateKey,
         title: msgTitle,
         text: msgText,
         active,
@@ -248,11 +311,14 @@ export function RemoteAdminPanel({
         ),
       );
       onRemoteChanged();
-      onToast(active ? 'Message publié pour cette date' : 'Message désactivé');
-      if (active) {
-        setMsgText('');
-        setMsgTitle('');
-      }
+      onToast(
+        editingMsgDateKey
+          ? 'Message modifié'
+          : active
+            ? 'Message publié pour cette date'
+            : 'Message désactivé',
+      );
+      resetMessageForm();
     } catch {
       setErrorMsg("Impossible d'enregistrer ce message.");
     } finally {
@@ -268,6 +334,9 @@ export function RemoteAdminPanel({
       setSavedMessages((prev) =>
         prev.map((item) => (item.dateKey === updated.dateKey ? updated : item)),
       );
+      if (editingMsgDateKey === updated.dateKey) {
+        setMsgActiveDraft(updated.active);
+      }
       onRemoteChanged();
       onToast(m.active ? 'Lettre locale rétablie' : 'Message réactivé');
     } catch {
@@ -283,6 +352,9 @@ export function RemoteAdminPanel({
     try {
       await deleteDailyMessage(dateKey);
       setSavedMessages((prev) => prev.filter((m) => m.dateKey !== dateKey));
+      if (editingMsgDateKey === dateKey) {
+        resetMessageForm();
+      }
       onRemoteChanged();
       onToast('Message supprimé');
     } catch {
@@ -292,7 +364,48 @@ export function RemoteAdminPanel({
     }
   };
 
-  const handleAddEvent = async () => {
+  const handleDeleteReceipt = async (dateKey: string) => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await deleteReadReceipt(dateKey);
+      setReadReceipts((prev) => prev.filter((r) => r.dateKey !== dateKey));
+      onToast('Confirmation supprimée');
+    } catch {
+      setErrorMsg('Suppression impossible.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resetEventForm = () => {
+    setEditingEventId(null);
+    setEditingEventVisible(true);
+    setEvTitle('');
+    setEvCategory('personnel');
+    setEvDay('1');
+    setEvMonth('1');
+    setEvYear('');
+    setEvNote('');
+  };
+
+  const handleStartEditEvent = (ev: RemoteCustomEvent) => {
+    setErrorMsg(null);
+    setEditingEventId(ev.id);
+    setEditingEventVisible(ev.visible);
+    setEvTitle(ev.title);
+    setEvCategory(
+      (CATEGORY_OPTIONS.some((c) => c.value === ev.category)
+        ? ev.category
+        : 'personnel') as EventCategory,
+    );
+    setEvDay(String(ev.day));
+    setEvMonth(String(ev.month));
+    setEvYear(ev.year ? String(ev.year) : '');
+    setEvNote(ev.message ?? '');
+  };
+
+  const handleAddOrUpdateEvent = async () => {
     setErrorMsg(null);
     const day = Number(evDay);
     const month = Number(evMonth);
@@ -322,13 +435,14 @@ export function RemoteAdminPanel({
     setBusy(true);
     try {
       const saved = await saveCustomEvent({
+        id: editingEventId ?? undefined,
         title: evTitle,
         category: evCategory,
         month,
         day,
         year: parsedYear,
         message: evNote,
-        visible: true,
+        visible: editingEventId ? editingEventVisible : true,
       });
       setSavedEvents((prev) =>
         [...prev.filter((item) => item.id !== saved.id), saved].sort(
@@ -336,12 +450,10 @@ export function RemoteAdminPanel({
         ),
       );
       onRemoteChanged();
-      onToast('Date ajoutée à Dates & moments');
-      setEvTitle('');
-      setEvNote('');
-      setEvYear('');
+      onToast(editingEventId ? 'Date modifiée' : 'Date ajoutée à Dates & moments');
+      resetEventForm();
     } catch {
-      setErrorMsg("Impossible d'ajouter cette date.");
+      setErrorMsg(editingEventId ? 'Impossible de modifier cette date.' : "Impossible d'ajouter cette date.");
     } finally {
       setBusy(false);
     }
@@ -353,6 +465,9 @@ export function RemoteAdminPanel({
     try {
       const updated = await toggleCustomEventVisibility(ev, !ev.visible);
       setSavedEvents((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      if (editingEventId === ev.id) {
+        setEditingEventVisible(updated.visible);
+      }
       onRemoteChanged();
     } catch {
       setErrorMsg('Action impossible.');
@@ -367,6 +482,9 @@ export function RemoteAdminPanel({
     try {
       await deleteCustomEvent(eventId);
       setSavedEvents((prev) => prev.filter((item) => item.id !== eventId));
+      if (editingEventId === eventId) {
+        resetEventForm();
+      }
       onRemoteChanged();
       onToast('Date supprimée');
     } catch {
@@ -397,7 +515,7 @@ export function RemoteAdminPanel({
   }
 
   if (!user) {
-    const inApk = isCapacitorNative();
+    const inApk = isAndroidApkWebView();
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3.5 px-4 py-12 text-center">
         <p
@@ -408,29 +526,39 @@ export function RemoteAdminPanel({
         </p>
         <p className="max-w-sm text-[13px]" style={{ color: palette.onSurfaceMuted }}>
           {inApk
-            ? "Connectez-vous pour publier un message ou une date (si Google bloque la fenêtre intégrée de l'APK, ouvrez l'éditeur directement dans Chrome)."
+            ? "Google bloque la fenêtre de connexion (« request invalid ») dans la WebView d'un APK. Ouvre l'éditeur directement dans Chrome pour te connecter et publier : tout se synchronise ici automatiquement."
             : 'Connectez-vous pour remplacer un message pour un jour précis ou ajouter une date dans Dates & moments.'}
         </p>
-        <button
-          type="button"
-          onClick={handleSignIn}
-          className="rounded-full px-6 py-2.5 text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90"
-          style={{ backgroundColor: palette.primary, color: palette.onPrimary }}
-        >
-          Se connecter avec Google
-        </button>
-        {inApk && (
-          <a
-            href={WEB_EDITOR_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="rounded-full border px-5 py-2 text-[13px] font-medium transition-opacity hover:opacity-85"
-            style={{ borderColor: palette.outline, color: palette.onBackground }}
+        {inApk ? (
+          <>
+            <button
+              type="button"
+              onClick={() => void handleOpenInBrowser()}
+              className="rounded-full px-6 py-2.5 text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90"
+              style={{ backgroundColor: palette.primary, color: palette.onPrimary }}
+            >
+              Ouvrir dans Chrome
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyWebUrl()}
+              className="rounded-full border px-5 py-2 text-[12px] font-medium cursor-pointer transition-opacity hover:opacity-85"
+              style={{ borderColor: palette.outline, color: palette.onBackground }}
+            >
+              Copier le lien
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void handleSignIn()}
+            className="rounded-full px-6 py-2.5 text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90"
+            style={{ backgroundColor: palette.primary, color: palette.onPrimary }}
           >
-            Ouvrir dans Chrome
-          </a>
+            Se connecter avec Google
+          </button>
         )}
-        {errorMsg && <p className="max-w-sm text-[12px] text-red-600">{errorMsg}</p>}
+        {errorMsg && <p className="max-w-sm break-all text-[12px] text-red-600">{errorMsg}</p>}
       </div>
     );
   }
@@ -540,7 +668,20 @@ export function RemoteAdminPanel({
                 <span className="font-semibold" style={{ color: palette.primary }}>
                   {r.dateKey}
                 </span>
-                <span style={{ color: palette.onBackground }}>Lu le {r.localTimeLabel}</span>
+                <div className="flex items-center gap-2">
+                  <span style={{ color: palette.onBackground }}>Lu le {r.localTimeLabel}</span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleDeleteReceipt(r.dateKey)}
+                    title="Supprimer"
+                    aria-label="Supprimer cette confirmation"
+                    className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-black/5 cursor-pointer disabled:opacity-50"
+                    style={{ color: palette.onSurfaceMuted }}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
               </div>
             ))}
             {receiptHasMore && (
@@ -563,11 +704,24 @@ export function RemoteAdminPanel({
         className="flex flex-col gap-3 rounded-[24px] p-4"
         style={{ backgroundColor: palette.surface }}
       >
-        <div className="flex items-center gap-2">
-          <Send size={17} style={{ color: palette.primary }} />
-          <h2 className="text-[15px] font-semibold" style={{ color: palette.onBackground }}>
-            Message personnalisé
-          </h2>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Send size={17} style={{ color: palette.primary }} />
+            <h2 className="text-[15px] font-semibold" style={{ color: palette.onBackground }}>
+              {editingMsgDateKey ? `Modifier le ${editingMsgDateKey}` : 'Message personnalisé'}
+            </h2>
+          </div>
+          {editingMsgDateKey && (
+            <button
+              type="button"
+              onClick={resetMessageForm}
+              className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+              style={{ borderColor: palette.outline, color: palette.onSurfaceMuted }}
+            >
+              <X size={12} />
+              <span>Annuler</span>
+            </button>
+          )}
         </div>
 
         <p className="text-[12px] leading-[17px]" style={{ color: palette.onSurfaceMuted }}>
@@ -578,8 +732,9 @@ export function RemoteAdminPanel({
           <input
             type="date"
             value={msgDateKey}
+            disabled={editingMsgDateKey !== null}
             onChange={(e) => setMsgDateKey(e.target.value)}
-            className="rounded-xl border px-3 py-2 text-[13px] outline-none"
+            className="rounded-xl border px-3 py-2 text-[13px] outline-none disabled:opacity-60"
             style={inputStyle}
           />
           <input
@@ -607,16 +762,16 @@ export function RemoteAdminPanel({
           <button
             type="button"
             disabled={busy}
-            onClick={() => handlePublishMessage(true)}
+            onClick={() => void handlePublishMessage(editingMsgDateKey ? msgActiveDraft : true)}
             className="flex-1 rounded-full py-2.5 text-[13px] font-medium cursor-pointer disabled:opacity-50"
             style={{ backgroundColor: palette.primary, color: palette.onPrimary }}
           >
-            Publier
+            {editingMsgDateKey ? 'Enregistrer la modification' : 'Publier'}
           </button>
           <button
             type="button"
             disabled={busy}
-            onClick={() => handlePublishMessage(false)}
+            onClick={() => void handlePublishMessage(false)}
             className="rounded-full border px-4 py-2.5 text-[13px] font-medium cursor-pointer disabled:opacity-50"
             style={{ borderColor: palette.outline, color: palette.onBackground }}
           >
@@ -655,7 +810,18 @@ export function RemoteAdminPanel({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => handleToggleMessage(m)}
+                    onClick={() => handleStartEditMessage(m)}
+                    title="Modifier"
+                    aria-label="Modifier ce message"
+                    className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 cursor-pointer"
+                    style={{ color: palette.primary }}
+                  >
+                    <Pencil size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleToggleMessage(m)}
                     title={m.active ? 'Désactiver' : 'Activer'}
                     className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 cursor-pointer"
                     style={{ color: palette.onBackground }}
@@ -665,8 +831,9 @@ export function RemoteAdminPanel({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => handleDeleteMessage(m.dateKey)}
+                    onClick={() => void handleDeleteMessage(m.dateKey)}
                     title="Supprimer"
+                    aria-label="Supprimer ce message"
                     className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 cursor-pointer"
                     style={{ color: palette.onSurfaceMuted }}
                   >
@@ -695,11 +862,24 @@ export function RemoteAdminPanel({
         className="flex flex-col gap-3 rounded-[24px] p-4"
         style={{ backgroundColor: palette.surface }}
       >
-        <div className="flex items-center gap-2">
-          <CalendarPlus size={17} style={{ color: palette.primary }} />
-          <h2 className="text-[15px] font-semibold" style={{ color: palette.onBackground }}>
-            Dates &amp; moments
-          </h2>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CalendarPlus size={17} style={{ color: palette.primary }} />
+            <h2 className="text-[15px] font-semibold" style={{ color: palette.onBackground }}>
+              {editingEventId ? 'Modifier la date' : 'Dates & moments'}
+            </h2>
+          </div>
+          {editingEventId && (
+            <button
+              type="button"
+              onClick={resetEventForm}
+              className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+              style={{ borderColor: palette.outline, color: palette.onSurfaceMuted }}
+            >
+              <X size={12} />
+              <span>Annuler</span>
+            </button>
+          )}
         </div>
 
         <input
@@ -772,11 +952,11 @@ export function RemoteAdminPanel({
         <button
           type="button"
           disabled={busy}
-          onClick={handleAddEvent}
+          onClick={() => void handleAddOrUpdateEvent()}
           className="rounded-full py-2.5 text-[13px] font-medium cursor-pointer disabled:opacity-50"
           style={{ backgroundColor: palette.primary, color: palette.onPrimary }}
         >
-          Ajouter la date
+          {editingEventId ? 'Enregistrer la modification' : 'Ajouter la date'}
         </button>
 
         {!loading && savedEvents.length > 0 && (
@@ -803,7 +983,18 @@ export function RemoteAdminPanel({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => handleToggleEvent(ev)}
+                    onClick={() => handleStartEditEvent(ev)}
+                    title="Modifier"
+                    aria-label="Modifier cette date"
+                    className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 cursor-pointer"
+                    style={{ color: palette.primary }}
+                  >
+                    <Pencil size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleToggleEvent(ev)}
                     title={ev.visible ? 'Masquer' : 'Afficher'}
                     className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 cursor-pointer"
                     style={{ color: palette.onBackground }}
@@ -813,8 +1004,9 @@ export function RemoteAdminPanel({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => handleDeleteEvent(ev.id)}
+                    onClick={() => void handleDeleteEvent(ev.id)}
                     title="Supprimer"
+                    aria-label="Supprimer cette date"
                     className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 cursor-pointer"
                     style={{ color: palette.onSurfaceMuted }}
                   >

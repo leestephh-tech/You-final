@@ -7,6 +7,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   QueryDocumentSnapshot,
@@ -241,6 +242,48 @@ export async function fetchActiveDailyMessage(dateKey: string): Promise<RemoteDa
   } catch {
     return readCachedDailyMessage(dateKey);
   }
+}
+
+/**
+ * Lightweight real-time listener on the single document for today's optional override message.
+ * Costs 1 read when opened and 1 read only when the admin edits/deletes today's document.
+ * Clears cache when a message is deactivated (permission-denied on `active: false`).
+ */
+export function subscribeActiveDailyMessage(
+  dateKey: string,
+  onUpdate: (msg: RemoteDailyMessage | null) => void,
+): () => void {
+  if (!DATE_KEY_PATTERN.test(dateKey)) return () => {};
+  return onSnapshot(
+    doc(db, 'dailyMessages', dateKey),
+    (snap) => {
+      if (!snap.exists()) {
+        writeCachedDailyMessage(dateKey, null);
+        onUpdate(null);
+        return;
+      }
+      const data = snap.data();
+      const msg: RemoteDailyMessage = {
+        dateKey: String(data.dateKey ?? dateKey),
+        title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : undefined,
+        text: String(data.text ?? ''),
+        active: Boolean(data.active),
+      };
+      writeCachedDailyMessage(dateKey, msg.active ? msg : null);
+      onUpdate(msg.active && msg.text.length > 0 ? msg : null);
+    },
+    (err) => {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'permission-denied') {
+        // Admin deactivated today's override -> immediately revert to local letter
+        writeCachedDailyMessage(dateKey, null);
+        onUpdate(null);
+      }
+    },
+  );
 }
 
 /**
@@ -666,3 +709,13 @@ export async function listReadReceiptsPage(
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
+
+export async function deleteReadReceipt(dateKey: string): Promise<void> {
+  const path = `readReceipts/${dateKey}`;
+  try {
+    await deleteDoc(doc(db, 'readReceipts', dateKey));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

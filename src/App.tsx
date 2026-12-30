@@ -36,6 +36,7 @@ import {
   RemoteCustomEvent,
   RemoteDailyMessage,
   shouldSyncRemote,
+  subscribeActiveDailyMessage,
 } from './data/remoteRepository';
 import { autoContrastColorsFor, hexToRgba, resolveYouPalette } from './theme/palettes';
 import { YouUiState } from './types/uiState';
@@ -53,7 +54,7 @@ const RemoteEditorScreen = lazy(() =>
   import('./screens/RemoteEditorScreen').then((m) => ({ default: m.RemoteEditorScreen })),
 );
 
-const SYNC_THROTTLE_MS = 15 * 60 * 1000;
+const SYNC_THROTTLE_MS = 30 * 1000;
 
 type YouTab = 'today' | 'story' | 'widget' | 'settings';
 
@@ -361,6 +362,43 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
     };
   }, [recompute, syncRemote]);
+
+  // Live single-doc listener for today's override message while app is visible and online
+  // (0 reads when idle; updates immediately when edited/disabled/deleted from another device)
+  useEffect(() => {
+    if (!uiState.isReady) return;
+    let unsubscribe: (() => void) | null = null;
+
+    const stopListening = () => {
+      if (unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
+      }
+    };
+
+    const startListening = () => {
+      stopListening();
+      if (document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      unsubscribe = subscribeActiveDailyMessage(uiState.todayKey, (msg) => {
+        remoteMsgRef.current = msg;
+        if (specialsRef.current) {
+          recompute(preferencesStore.load(), Date.now());
+        }
+      });
+    };
+
+    startListening();
+    document.addEventListener('visibilitychange', startListening);
+    window.addEventListener('online', startListening);
+    window.addEventListener('offline', stopListening);
+    return () => {
+      stopListening();
+      document.removeEventListener('visibilitychange', startListening);
+      window.removeEventListener('online', startListening);
+      window.removeEventListener('offline', stopListening);
+    };
+  }, [uiState.isReady, uiState.todayKey, recompute]);
 
   const palette = useMemo(
     () => resolveYouPalette(uiState.prefs.themeMode, uiState.prefs.randomThemeIndex),

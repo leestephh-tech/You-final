@@ -3,7 +3,9 @@ package com.aistudio.you.rlmvzq;
 import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Build;
 
 import com.getcapacitor.JSObject;
@@ -63,6 +65,26 @@ public class YouWidgetPlugin extends Plugin {
             }
         }
         ret.put("supported", false);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openExternalUrl(PluginCall call) {
+        String url = call.getString("url");
+        JSObject ret = new JSObject();
+        if (url == null || !url.startsWith("https://")) {
+            ret.put("opened", false);
+            call.resolve(ret);
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            ret.put("opened", true);
+        } catch (Exception e) {
+            ret.put("opened", false);
+        }
         call.resolve(ret);
     }
 }
