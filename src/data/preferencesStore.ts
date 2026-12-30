@@ -30,10 +30,10 @@ function normalizePreferences(raw: Partial<AppPreferences> | null): AppPreferenc
     themeMode,
     randomThemeIndex: clamp(Number(raw.randomThemeIndex ?? 0) || 0, 0, 7),
     randomThemeDateKey: typeof raw.randomThemeDateKey === 'string' ? raw.randomThemeDateKey : null,
-    messageFontSizeSp: clamp(Number(raw.messageFontSizeSp ?? 26) || 26, 18, 34),
-    reminderEnabled: typeof raw.reminderEnabled === 'boolean' ? raw.reminderEnabled : true,
-    reminderHour: clamp(Number(raw.reminderHour ?? 20), 0, 23),
-    reminderMinute: clamp(Number(raw.reminderMinute ?? 0), 0, 59),
+    messageFontSizeSp: clamp(Number(raw.messageFontSizeSp ?? 21) || 21, 18, 34),
+    reminderEnabled: true,
+    reminderHour: 20,
+    reminderMinute: 0,
     lastNotifiedDateKey: typeof raw.lastNotifiedDateKey === 'string' ? raw.lastNotifiedDateKey : null,
     widgetStyle: {
       alphaPercent: clamp(Number(rawWidget?.alphaPercent ?? 96) || 96, 75, 100),
@@ -95,12 +95,12 @@ export const preferencesStore = {
     return this.save({ ...this.load(), messageFontSizeSp: clamp(sizeSp, 18, 34) });
   },
 
-  updateReminderSettings(enabled: boolean, hour: number, minute: number): AppPreferences {
+  updateReminderSettings(_enabled: boolean, _hour: number, _minute: number): AppPreferences {
     return this.save({
       ...this.load(),
-      reminderEnabled: enabled,
-      reminderHour: clamp(hour, 0, 23),
-      reminderMinute: clamp(minute, 0, 59),
+      reminderEnabled: true,
+      reminderHour: 20,
+      reminderMinute: 0,
     });
   },
 

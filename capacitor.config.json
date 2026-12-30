@@ -1,0 +1,8 @@
+{
+  "appId": "com.aistudio.you.rlmvzq",
+  "appName": "You",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}

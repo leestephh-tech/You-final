@@ -184,19 +184,23 @@ export function HomeScreen({
                 : '0 2px 14px rgba(51,36,37,0.07)',
             }}
           >
-            {/* Category / occasion chip */}
-            <div
-              className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[11px] font-medium tracking-[0.6px]"
-              style={{
-                backgroundColor: hexToRgba(palette.surfaceVariant, 0.7),
-                color: palette.onBackground,
-              }}
-            >
-              <Heart size={14} style={{ color: palette.primary }} />
-              <span>{content.badgeLabel}</span>
-            </div>
+            {/* Category / occasion chip (hidden when the special celebration banner is already shown above) */}
+            {!(isSpecial && content.celebrationTitle) && (
+              <>
+                <div
+                  className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[11px] font-medium tracking-[0.6px]"
+                  style={{
+                    backgroundColor: hexToRgba(palette.surfaceVariant, 0.7),
+                    color: palette.onBackground,
+                  }}
+                >
+                  <Heart size={14} style={{ color: palette.primary }} />
+                  <span>{content.badgeLabel}</span>
+                </div>
 
-            <div className="h-7" />
+                <div className="h-7" />
+              </>
+            )}
 
             <p
               className="font-display text-center font-normal"

@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { BellRing, Check, Clock, Palette, Type } from 'lucide-react';
+import { Check, Palette, Type } from 'lucide-react';
 import { ThemeMode } from '../data/models';
 import { hexToRgba, YouPaletteSpec } from '../theme/palettes';
 import { YouUiState } from '../types/uiState';
@@ -9,8 +9,6 @@ interface SettingsScreenProps {
   palette: YouPaletteSpec;
   onSetThemeMode: (mode: ThemeMode) => void;
   onSetMessageFontSize: (sizeSp: number) => void;
-  onUpdateReminders: (enabled: boolean, hour: number, minute: number) => void;
-  onMessageToast: (msg: string) => void;
   onOpenHiddenRemote: () => void;
 }
 
@@ -19,8 +17,6 @@ export function SettingsScreen({
   palette,
   onSetThemeMode,
   onSetMessageFontSize,
-  onUpdateReminders,
-  onMessageToast,
   onOpenHiddenRemote,
 }: SettingsScreenProps) {
   const tapCountRef = useRef(0);
@@ -39,32 +35,9 @@ export function SettingsScreen({
       onOpenHiddenRemote();
     }
   };
-  const { themeMode, messageFontSizeSp, reminderEnabled, reminderHour, reminderMinute } =
-    state.prefs;
-
-  const formattedTime = `${String(reminderHour).padStart(2, '0')}:${String(reminderMinute).padStart(2, '0')}`;
+  const { themeMode, messageFontSizeSp } = state.prefs;
 
   const sliderPct = ((messageFontSizeSp - 18) / (34 - 18)) * 100;
-
-  const handleToggleReminder = async () => {
-    const nextEnabled = !reminderEnabled;
-    if (nextEnabled && typeof Notification !== 'undefined' && Notification.permission === 'default') {
-      try {
-        const perm = await Notification.requestPermission();
-        if (perm === 'granted') {
-          onUpdateReminders(true, reminderHour, reminderMinute);
-          onMessageToast('Rappels activés');
-        } else {
-          onUpdateReminders(false, reminderHour, reminderMinute);
-          onMessageToast('Permission refusée');
-        }
-        return;
-      } catch {
-        // Fallback if Notification API throws inside iframe
-      }
-    }
-    onUpdateReminders(nextEnabled, reminderHour, reminderMinute);
-  };
 
   return (
     <div
@@ -164,88 +137,6 @@ export function SettingsScreen({
           >
             Un mot doux pour toi.
           </p>
-        </div>
-
-        {/* 3. Daily reminder */}
-        <div
-          className="flex w-full flex-col gap-3 rounded-[24px] p-5"
-          style={{ backgroundColor: palette.surface }}
-        >
-          <div className="flex items-center gap-2.5">
-            <BellRing size={20} style={{ color: palette.primary }} />
-            <span
-              className="text-[15px] font-semibold tracking-[0.1px]"
-              style={{ color: palette.onBackground }}
-            >
-              Rappel
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between">
-            <span className="text-[14px]" style={{ color: palette.onBackground }}>
-              Rappel quotidien
-            </span>
-
-            <button
-              type="button"
-              role="switch"
-              aria-checked={reminderEnabled}
-              onClick={handleToggleReminder}
-              className="relative inline-flex h-8 w-[52px] shrink-0 items-center rounded-full border-2 transition-colors cursor-pointer"
-              style={{
-                backgroundColor: reminderEnabled ? palette.primary : palette.surfaceVariant,
-                borderColor: reminderEnabled ? palette.primary : palette.outline,
-              }}
-            >
-              <span
-                className="inline-block rounded-full transition-all duration-150"
-                style={{
-                  width: reminderEnabled ? '22px' : '16px',
-                  height: reminderEnabled ? '22px' : '16px',
-                  backgroundColor: reminderEnabled ? palette.onPrimary : palette.outline,
-                  transform: reminderEnabled ? 'translateX(23px)' : 'translateX(5px)',
-                }}
-              />
-            </button>
-          </div>
-
-          {reminderEnabled && (
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
-                <Clock size={16} style={{ color: palette.onSurfaceMuted }} />
-                <span className="text-[14px]" style={{ color: palette.onBackground }}>
-                  Heure
-                </span>
-              </div>
-
-              <div className="flex items-center">
-                <button
-                  type="button"
-                  onClick={() => onUpdateReminders(true, (reminderHour + 23) % 24, reminderMinute)}
-                  aria-label="Heure précédente"
-                  className="flex h-10 w-10 items-center justify-center rounded-full text-[22px] leading-none transition-colors hover:bg-black/5 cursor-pointer"
-                  style={{ color: palette.onBackground }}
-                >
-                  −
-                </button>
-                <span
-                  className="min-w-[52px] text-center text-[15px] font-semibold"
-                  style={{ color: palette.onBackground }}
-                >
-                  {formattedTime}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onUpdateReminders(true, (reminderHour + 1) % 24, reminderMinute)}
-                  aria-label="Heure suivante"
-                  className="flex h-10 w-10 items-center justify-center rounded-full text-[22px] leading-none transition-colors hover:bg-black/5 cursor-pointer"
-                  style={{ color: palette.onBackground }}
-                >
-                  +
-                </button>
-              </div>
-            </div>
-          )}
         </div>
 
         <div className="h-5" />

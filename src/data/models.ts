@@ -77,7 +77,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   themeMode: ThemeMode.AUTO_DAY,
   randomThemeIndex: 0,
   randomThemeDateKey: null,
-  messageFontSizeSp: 26,
+  messageFontSizeSp: 21,
   reminderEnabled: true,
   reminderHour: 20,
   reminderMinute: 0,

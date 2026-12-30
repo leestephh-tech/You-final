@@ -1,4 +1,14 @@
-import { CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CSSProperties,
+  lazy,
+  Suspense,
+  TouchEvent as ReactTouchEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { BookOpen, Heart, LayoutGrid, Settings } from 'lucide-react';
 import { TianjinClock, ymdToDateKey } from './core/clock';
 import { DailyMessageResolver } from './core/dailyMessageResolver';
@@ -151,7 +161,7 @@ export default function App() {
   const remoteMsgRef = useRef<RemoteDailyMessage | null>(null);
   const remoteEventsRef = useRef<RemoteCustomEvent[]>([]);
   const lastSyncMsRef = useRef<number>(0);
-  const lastSyncMsRef = useRef<number>(0);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const [uiState, setUiState] = useState<YouUiState>(() => {
     const now = Date.now();
@@ -367,14 +377,6 @@ export default function App() {
     [recompute],
   );
 
-  const handleUpdateReminders = useCallback(
-    (enabled: boolean, hour: number, minute: number) => {
-      const next = preferencesStore.updateReminderSettings(enabled, hour, minute);
-      recompute(next);
-    },
-    [recompute],
-  );
-
   const handleSaveWidgetStyle = useCallback(
     (style: WidgetStyle) => {
       const next = preferencesStore.saveWidgetStyle(style);
@@ -382,6 +384,43 @@ export default function App() {
       showToast('Widget mis à jour');
     },
     [recompute, showToast],
+  );
+
+  const handleTouchStart = useCallback(
+    (e: ReactTouchEvent<HTMLDivElement>) => {
+      if (e.touches.length !== 1 || showCreatorVault || showRemoteEditor || !uiState.isReady) {
+        touchStartRef.current = null;
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, button, [role="slider"]')) {
+        touchStartRef.current = null;
+        return;
+      }
+      const touch = e.touches[0];
+      touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+    },
+    [showCreatorVault, showRemoteEditor, uiState.isReady],
+  );
+
+  const handleTouchEnd = useCallback(
+    (e: ReactTouchEvent<HTMLDivElement>) => {
+      const start = touchStartRef.current;
+      touchStartRef.current = null;
+      if (!start || e.changedTouches.length !== 1) return;
+      const touch = e.changedTouches[0];
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      if (Math.abs(dx) < 60 || Math.abs(dx) <= Math.abs(dy) * 1.4) return;
+
+      const currentIndex = NAV_ITEMS.findIndex((item) => item.id === currentTab);
+      if (currentIndex === -1) return;
+      const nextIndex = dx < 0 ? currentIndex + 1 : currentIndex - 1;
+      if (nextIndex >= 0 && nextIndex < NAV_ITEMS.length) {
+        setCurrentTab(NAV_ITEMS[nextIndex].id);
+      }
+    },
+    [currentTab],
   );
 
   const cssVars = {
@@ -527,7 +566,13 @@ export default function App() {
             />
           </Suspense>
         ) : (
-          <div key={currentTab} className="animate-tab-fade flex h-full w-full">
+          <div
+            key={currentTab}
+            className="animate-tab-fade flex h-full w-full"
+            style={{ touchAction: 'pan-y' }}
+            onTouchStart={handleTouchStart}
+            onTouchEnd={handleTouchEnd}
+          >
             {currentTab === 'today' && (
               <HomeScreen
                 state={uiState}
@@ -551,8 +596,6 @@ export default function App() {
                 palette={palette}
                 onSetThemeMode={handleSetThemeMode}
                 onSetMessageFontSize={handleSetMessageFontSize}
-                onUpdateReminders={handleUpdateReminders}
-                onMessageToast={showToast}
                 onOpenHiddenRemote={() => setShowRemoteEditor(true)}
               />
             )}

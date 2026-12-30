@@ -20,17 +20,12 @@ export function WidgetStudioScreen({
   onMessageToast,
 }: WidgetStudioScreenProps) {
   const [draft, setDraft] = useState<WidgetStyle>(state.prefs.widgetStyle);
-  const [previewRevealed, setPreviewRevealed] = useState(false);
 
   useEffect(() => {
     setDraft(state.prefs.widgetStyle);
   }, [state.prefs.widgetStyle]);
 
-  const previewMood = previewRevealed
-    ? HeartMood.OPENED
-    : state.currentMood === HeartMood.OPENED
-      ? HeartMood.SMILE
-      : state.currentMood;
+  const previewMood = state.currentMood;
 
   const { bg, ink } = autoContrastColorsFor(previewMood, state.prefs.randomThemeIndex);
   const previewBg = hexToRgba(bg, draft.alphaPercent / 100);
@@ -41,9 +36,10 @@ export function WidgetStudioScreen({
         ? 10
         : draft.cornerRadiusDp;
 
-  const previewText = previewRevealed
-    ? (state.dailyContent?.text ?? state.currentInvitation)
-    : resolveMoodInvitation(previewMood, state.currentInvitation);
+  const previewText =
+    previewMood === HeartMood.OPENED
+      ? (state.dailyContent?.text ?? state.currentInvitation)
+      : resolveMoodInvitation(previewMood, state.currentInvitation);
 
   const sliderTrack = (value: number, min: number, max: number) => {
     const pct = ((value - min) / (max - min)) * 100;
@@ -66,22 +62,6 @@ export function WidgetStudioScreen({
         >
           Widget
         </h1>
-
-        {/* Preview toggle chips */}
-        <div className="flex flex-wrap gap-2">
-          <FilterChip
-            selected={!previewRevealed}
-            label="Avant ouverture"
-            palette={palette}
-            onClick={() => setPreviewRevealed(false)}
-          />
-          <FilterChip
-            selected={previewRevealed}
-            label="Message du jour"
-            palette={palette}
-            onClick={() => setPreviewRevealed(true)}
-          />
-        </div>
 
         {/* Live simulated home screen widget preview */}
         <div
