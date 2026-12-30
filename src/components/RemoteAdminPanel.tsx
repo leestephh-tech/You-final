@@ -208,25 +208,10 @@ export function RemoteAdminPanel({
 
   const handleSignIn = async () => {
     setErrorMsg(null);
-    if (isCapacitorNative()) {
-      setErrorMsg(
-        "Google bloque la connexion pop-up dans l'APK WebView. Ouvrez le lien web dans Chrome pour vous connecter et publier (les changements s'affichent automatiquement ici).",
-      );
-      return;
-    }
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       setErrorMsg(formatAuthError(err));
-    }
-  };
-
-  const handleCopyWebUrl = async () => {
-    try {
-      await navigator.clipboard.writeText(WEB_EDITOR_URL);
-      onToast('Lien web copié');
-    } catch {
-      onToast(WEB_EDITOR_URL);
     }
   };
 
@@ -414,7 +399,7 @@ export function RemoteAdminPanel({
   if (!user) {
     const inApk = isCapacitorNative();
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-4 px-4 py-12 text-center">
+      <div className="flex flex-1 flex-col items-center justify-center gap-3.5 px-4 py-12 text-center">
         <p
           className="font-display text-[24px] font-medium"
           style={{ color: palette.onBackground }}
@@ -423,27 +408,27 @@ export function RemoteAdminPanel({
         </p>
         <p className="max-w-sm text-[13px]" style={{ color: palette.onSurfaceMuted }}>
           {inApk
-            ? "Dans l'APK, Google bloque la fenêtre de connexion. Ouvrez le lien ci-dessous dans Chrome pour publier un message ou une date : ils apparaîtront ici automatiquement."
+            ? "Connectez-vous pour publier un message ou une date (si Google bloque la fenêtre intégrée de l'APK, ouvrez l'éditeur directement dans Chrome)."
             : 'Connectez-vous pour remplacer un message pour un jour précis ou ajouter une date dans Dates & moments.'}
         </p>
-        {inApk ? (
-          <button
-            type="button"
-            onClick={handleCopyWebUrl}
-            className="rounded-full px-6 py-2.5 text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90"
-            style={{ backgroundColor: palette.primary, color: palette.onPrimary }}
+        <button
+          type="button"
+          onClick={handleSignIn}
+          className="rounded-full px-6 py-2.5 text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90"
+          style={{ backgroundColor: palette.primary, color: palette.onPrimary }}
+        >
+          Se connecter avec Google
+        </button>
+        {inApk && (
+          <a
+            href={WEB_EDITOR_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="rounded-full border px-5 py-2 text-[13px] font-medium transition-opacity hover:opacity-85"
+            style={{ borderColor: palette.outline, color: palette.onBackground }}
           >
-            Copier le lien Chrome
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={handleSignIn}
-            className="rounded-full px-6 py-2.5 text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90"
-            style={{ backgroundColor: palette.primary, color: palette.onPrimary }}
-          >
-            Se connecter avec Google
-          </button>
+            Ouvrir dans Chrome
+          </a>
         )}
         {errorMsg && <p className="max-w-sm text-[12px] text-red-600">{errorMsg}</p>}
       </div>

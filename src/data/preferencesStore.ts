@@ -17,7 +17,7 @@ function normalizePreferences(raw: Partial<AppPreferences> | null): AppPreferenc
 
   const themeMode = Object.values(ThemeMode).includes(raw.themeMode as ThemeMode)
     ? (raw.themeMode as ThemeMode)
-    : ThemeMode.AUTO_DAY;
+    : ThemeMode.LIGHT_CLASSIC;
 
   const rawWidget = raw.widgetStyle;
   const shape = rawWidget && Object.values(WidgetShape).includes(rawWidget.shape as WidgetShape)

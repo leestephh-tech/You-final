@@ -74,7 +74,7 @@ export interface AppPreferences {
 export const DEFAULT_PREFERENCES: AppPreferences = {
   lastOpenedDateKey: null,
   lastRevealedDateKey: null,
-  themeMode: ThemeMode.AUTO_DAY,
+  themeMode: ThemeMode.LIGHT_CLASSIC,
   randomThemeIndex: 0,
   randomThemeDateKey: null,
   messageFontSizeSp: 21,

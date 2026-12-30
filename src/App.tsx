@@ -37,8 +37,9 @@ import {
   RemoteDailyMessage,
   shouldSyncRemote,
 } from './data/remoteRepository';
-import { hexToRgba, resolveYouPalette } from './theme/palettes';
+import { autoContrastColorsFor, hexToRgba, resolveYouPalette } from './theme/palettes';
 import { YouUiState } from './types/uiState';
+import { syncNativeWidget } from './native/widgetBridge';
 import { YouHeartLogo } from './components/HeartMoodIcon';
 import { HomeScreen } from './screens/HomeScreen';
 import { StoryScreen } from './screens/StoryScreen';
@@ -370,6 +371,27 @@ export default function App() {
   useEffect(() => {
     document.body.style.backgroundColor = palette.background;
   }, [palette.background]);
+
+  // Keep native Android home screen widget and launcher mood icon synced inside the APK
+  useEffect(() => {
+    if (!uiState.isReady || !uiState.dailyContent) return;
+    const { bg, ink } = autoContrastColorsFor(uiState.currentMood, uiState.prefs.randomThemeIndex);
+    void syncNativeWidget({
+      message: uiState.dailyContent.text,
+      footer: `Chapitre ${uiState.storyPosition.chapter} • Page ${uiState.storyPosition.page}`,
+      style: uiState.prefs.widgetStyle,
+      bgColor: bg,
+      inkColor: ink,
+    });
+  }, [
+    uiState.isReady,
+    uiState.dailyContent,
+    uiState.currentMood,
+    uiState.storyPosition.chapter,
+    uiState.storyPosition.page,
+    uiState.prefs.randomThemeIndex,
+    uiState.prefs.widgetStyle,
+  ]);
 
   const handleSetThemeMode = useCallback(
     (mode: ThemeMode) => {

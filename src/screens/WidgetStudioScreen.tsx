@@ -5,6 +5,7 @@ import { WidgetShape, WidgetStyle } from '../data/models';
 import { autoContrastColorsFor, hexToRgba, YouPaletteSpec } from '../theme/palettes';
 import { YouUiState } from '../types/uiState';
 import { HeartMoodIcon } from '../components/HeartMoodIcon';
+import { pinNativeWidget } from '../native/widgetBridge';
 
 interface WidgetStudioScreenProps {
   state: YouUiState;
@@ -234,9 +235,14 @@ export function WidgetStudioScreen({
         <div className="flex w-full gap-3">
           <button
             type="button"
-            onClick={() => {
+            onClick={async () => {
               onSaveStyle(draft);
-              onMessageToast("Ajoute le widget depuis l'écran d'accueil.");
+              const status = await pinNativeWidget();
+              if (status === 'pinned') {
+                onMessageToast("Demande d'ajout du widget envoyée");
+              } else {
+                onMessageToast("Appuie longuement sur l'écran d'accueil → Widgets → You.");
+              }
             }}
             className="flex h-[50px] flex-1 items-center justify-center gap-1.5 rounded-full border text-[13px] font-medium tracking-[0.4px] transition-opacity hover:opacity-85 active:scale-[0.99] cursor-pointer"
             style={{
