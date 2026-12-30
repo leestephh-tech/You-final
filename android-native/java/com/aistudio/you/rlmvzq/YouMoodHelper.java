@@ -238,8 +238,14 @@ public final class YouMoodHelper {
 
         for (int widgetId : ids) {
             RemoteViews views = new RemoteViews(context.getPackageName(), layoutId);
-            views.setViewPadding(R.id.widget_content, padHPx, padVPx, padHPx, padVPx);
-            if (!transparentMode) {
+            if (transparentMode) {
+                views.setViewVisibility(R.id.widget_content, View.INVISIBLE);
+                views.setTextColor(R.id.widget_header_text, Color.TRANSPARENT);
+                views.setTextColor(R.id.widget_message_text, Color.TRANSPARENT);
+                views.setTextColor(R.id.widget_footer_text, Color.TRANSPARENT);
+            } else {
+                views.setViewVisibility(R.id.widget_content, View.VISIBLE);
+                views.setViewPadding(R.id.widget_content, padHPx, padVPx, padHPx, padVPx);
                 views.setImageViewBitmap(R.id.widget_background_image, bgBitmap);
                 if (redAlert) {
                     views.setViewVisibility(R.id.widget_alert_flipper, View.VISIBLE);
@@ -248,18 +254,18 @@ public final class YouMoodHelper {
                 } else {
                     views.setViewVisibility(R.id.widget_alert_flipper, View.GONE);
                 }
+                views.setImageViewResource(R.id.widget_heart_icon, heartRes);
+                views.setTextViewText(R.id.widget_message_text, displayText);
+                views.setTextViewText(R.id.widget_footer_text, footer);
+                views.setTextColor(R.id.widget_header_text, mutedInk);
+                views.setTextColor(R.id.widget_message_text, ink);
+                views.setTextColor(R.id.widget_footer_text, mutedInk);
+                views.setTextViewTextSize(
+                    R.id.widget_message_text,
+                    TypedValue.COMPLEX_UNIT_SP,
+                    Math.max(12, Math.min(22, fontSp))
+                );
             }
-            views.setImageViewResource(R.id.widget_heart_icon, heartRes);
-            views.setTextViewText(R.id.widget_message_text, displayText);
-            views.setTextViewText(R.id.widget_footer_text, footer);
-            views.setTextColor(R.id.widget_header_text, mutedInk);
-            views.setTextColor(R.id.widget_message_text, ink);
-            views.setTextColor(R.id.widget_footer_text, mutedInk);
-            views.setTextViewTextSize(
-                R.id.widget_message_text,
-                TypedValue.COMPLEX_UNIT_SP,
-                Math.max(12, Math.min(22, fontSp))
-            );
 
             views.setOnClickPendingIntent(R.id.widget_root, pendingOpen);
             manager.updateAppWidget(widgetId, views);

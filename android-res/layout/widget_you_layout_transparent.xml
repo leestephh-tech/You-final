@@ -15,7 +15,8 @@
         android:paddingStart="18dp"
         android:paddingTop="14dp"
         android:paddingEnd="18dp"
-        android:paddingBottom="14dp">
+        android:paddingBottom="14dp"
+        android:visibility="invisible">
 
         <LinearLayout
             android:layout_width="wrap_content"
@@ -39,12 +40,8 @@
                 android:fontFamily="sans-serif-medium"
                 android:letterSpacing="0.06"
                 android:maxLines="1"
-                android:shadowColor="#B3000000"
-                android:shadowDx="0"
-                android:shadowDy="1"
-                android:shadowRadius="4"
                 android:text="YOU"
-                android:textColor="#D9FFFFFF"
+                android:textColor="@android:color/transparent"
                 android:textSize="11sp" />
         </LinearLayout>
 
@@ -53,19 +50,14 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:breakStrategy="balanced"
             android:ellipsize="end"
             android:fontFamily="serif"
             android:gravity="center"
             android:lineSpacingExtra="2dp"
             android:maxLines="6"
-            android:shadowColor="#BF000000"
-            android:shadowDx="0"
-            android:shadowDy="1.5"
-            android:shadowRadius="5"
-            android:text="Ouvre-moi ❤️"
+            android:text=""
             android:textAlignment="center"
-            android:textColor="#FFFFFF"
+            android:textColor="@android:color/transparent"
             android:textSize="16sp" />
 
         <TextView
@@ -77,13 +69,9 @@
             android:fontFamily="sans-serif"
             android:gravity="center"
             android:maxLines="1"
-            android:shadowColor="#B3000000"
-            android:shadowDx="0"
-            android:shadowDy="1"
-            android:shadowRadius="4"
-            android:text="Chapitre 1 • Page 1"
+            android:text=""
             android:textAlignment="center"
-            android:textColor="#CCFFFFFF"
+            android:textColor="@android:color/transparent"
             android:textSize="10sp" />
     </LinearLayout>
 </FrameLayout>

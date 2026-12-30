@@ -146,7 +146,7 @@ export function WidgetStudioScreen({
           className="-mt-2 text-center text-[11px]"
           style={{ color: palette.onSurfaceMuted }}
         >
-          Devient transparent après ouverture jusqu&apos;à la prochaine lettre.
+          Le widget et son texte deviennent entièrement transparents après ouverture jusqu&apos;à la prochaine lettre.
         </p>
 
         {/* Customization card */}
