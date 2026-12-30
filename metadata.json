@@ -1,0 +1,6 @@
+{
+  "name": "You",
+  "description": "Application romantique en français avec 730 messages quotidiens hors ligne, Chapitres et Pages, studio de widget et aperçu complet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

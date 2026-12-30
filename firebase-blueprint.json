@@ -1,0 +1,155 @@
+{
+  "entities": {
+    "DailyMessageOverride": {
+      "title": "DailyMessageOverride",
+      "description": "Message personnalisé publié à distance par l'administrateur pour remplacer uniquement la pensée d'une date précise (YYYY-MM-DD), sans supprimer les 730 lettres locales.",
+      "type": "object",
+      "properties": {
+        "dateKey": {
+          "type": "string",
+          "description": "Date cible au format YYYY-MM-DD",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "title": {
+          "type": "string",
+          "description": "Étiquette optionnelle affichée au-dessus du message",
+          "maxLength": 80
+        },
+        "text": {
+          "type": "string",
+          "description": "Contenu du message personnalisé",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Indique si ce message remplace la lettre locale ce jour-là"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur (request.time)"
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID Firebase de l'administrateur",
+          "maxLength": 128
+        }
+      },
+      "required": ["dateKey", "text", "active", "updatedAt", "updatedBy"]
+    },
+    "CustomDateEvent": {
+      "title": "CustomDateEvent",
+      "description": "Date importante ajoutée à distance dans la section Dates & moments.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Intitulé de la date ou du moment",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "description": "Catégorie visuelle de la date",
+          "enum": ["anniversaire", "souvenir", "rencontre", "rendez_vous", "personnel"]
+        },
+        "month": {
+          "type": "integer",
+          "description": "Mois (1 à 12)"
+        },
+        "day": {
+          "type": "integer",
+          "description": "Jour (1 à 31)"
+        },
+        "year": {
+          "type": "integer",
+          "description": "Année optionnelle (1900 à 2200)"
+        },
+        "message": {
+          "type": "string",
+          "description": "Petit mot optionnel associé à la date",
+          "maxLength": 300
+        },
+        "visible": {
+          "type": "boolean",
+          "description": "Afficher cette date dans Dates & moments"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur (request.time)"
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID Firebase de l'administrateur",
+          "maxLength": 128
+        }
+      },
+      "required": ["title", "category", "month", "day", "visible", "updatedAt", "updatedBy"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Marqueur d'UID administrateur autorisé (lecture restreinte à l'UID lui-même).",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": ["enabled"]
+    },
+    "ReadReceipt": {
+      "title": "ReadReceipt",
+      "description": "Confirmation légère de lecture quotidienne (une entrée max par date YYYY-MM-DD).",
+      "type": "object",
+      "properties": {
+        "dateKey": {
+          "type": "string",
+          "description": "Date lue au format YYYY-MM-DD",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "readAtIso": {
+          "type": "string",
+          "description": "Horodatage ISO du moment réel d'ouverture",
+          "minLength": 10,
+          "maxLength": 32
+        },
+        "localTimeLabel": {
+          "type": "string",
+          "description": "Date et heure locales lisibles (ex. 30/12/2026 à 08:14)",
+          "minLength": 5,
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur (request.time)"
+        }
+      },
+      "required": ["dateKey", "readAtIso", "localTimeLabel", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "UIDs administrateurs de confiance."
+    },
+    "/dailyMessages/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyMessageOverride" },
+      "description": "Messages personnalisés datés (remplacement temporaire du jour uniquement)."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/CustomDateEvent" },
+      "description": "Dates personnalisées affichées dans la section Dates & moments."
+    },
+    "/readReceipts/{dateKey}": {
+      "schema": { "$ref": "#/entities/ReadReceipt" },
+      "description": "Confirmations de lecture quotidiennes (création unique par jour, lecture admin)."
+    }
+  }
+}

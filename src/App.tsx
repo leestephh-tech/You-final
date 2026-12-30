@@ -1,0 +1,623 @@
+import { CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, Heart, LayoutGrid, Settings } from 'lucide-react';
+import { TianjinClock, ymdToDateKey } from './core/clock';
+import { DailyMessageResolver } from './core/dailyMessageResolver';
+import { HeartMood, resolveHeartMood } from './core/heartMood';
+import { StoryEngine } from './core/storyEngine';
+import { FALLBACK_SPECIALS, loadMessages, loadSpecials } from './data/messageLibrary';
+import {
+  AppPreferences,
+  DEFAULT_PREFERENCES,
+  MessageItem,
+  SpecialMessagesBundle,
+  StoryEventDisplay,
+  ThemeMode,
+  WidgetStyle,
+} from './data/models';
+import { preferencesStore } from './data/preferencesStore';
+import {
+  fetchActiveDailyMessage,
+  fetchVisibleCustomEvents,
+  flushPendingReadReceipts,
+  readCachedDailyMessage,
+  readCachedEvents,
+  recordLocalReadReceipt,
+  RemoteCustomEvent,
+  RemoteDailyMessage,
+} from './data/remoteRepository';
+import { hexToRgba, resolveYouPalette } from './theme/palettes';
+import { YouUiState } from './types/uiState';
+import { YouHeartLogo } from './components/HeartMoodIcon';
+import { HomeScreen } from './screens/HomeScreen';
+import { StoryScreen } from './screens/StoryScreen';
+import { WidgetStudioScreen } from './screens/WidgetStudioScreen';
+import { SettingsScreen } from './screens/SettingsScreen';
+
+const CreatorVaultScreen = lazy(() =>
+  import('./screens/CreatorVaultScreen').then((m) => ({ default: m.CreatorVaultScreen })),
+);
+const RemoteEditorScreen = lazy(() =>
+  import('./screens/RemoteEditorScreen').then((m) => ({ default: m.RemoteEditorScreen })),
+);
+
+const SYNC_THROTTLE_MS = 5 * 60 * 1000;
+
+type YouTab = 'today' | 'story' | 'widget' | 'settings';
+
+const NAV_ITEMS: Array<{ id: YouTab; label: string }> = [
+  { id: 'today', label: "Aujourd'hui" },
+  { id: 'story', label: 'Dates' },
+  { id: 'widget', label: 'Widget' },
+  { id: 'settings', label: 'Réglages' },
+];
+
+function computeUiState(
+  messages: MessageItem[],
+  specials: SpecialMessagesBundle,
+  prefs: AppPreferences,
+  nowMillis: number,
+  remoteMessage: RemoteDailyMessage | null,
+  remoteEvents: RemoteCustomEvent[],
+): YouUiState {
+  const today = TianjinClock.today(nowMillis);
+  const todayKey = ymdToDateKey(today);
+  const yesterdayKey = TianjinClock.yesterdayKey(nowMillis);
+  const dayIso = TianjinClock.dayOfWeekIso(nowMillis);
+  const hour = TianjinClock.hourOfDay(nowMillis);
+
+  const openedToday = prefs.lastRevealedDateKey === todayKey || prefs.lastOpenedDateKey === todayKey;
+  const openedYesterday =
+    prefs.lastRevealedDateKey === yesterdayKey || prefs.lastOpenedDateKey === yesterdayKey;
+
+  const currentMood = resolveHeartMood(hour, openedToday, openedYesterday);
+  const storyPosition = StoryEngine.calculateStoryPosition(today);
+  const baseDailyContent = DailyMessageResolver.resolve(today, messages, specials);
+  const dailyContent =
+    remoteMessage && remoteMessage.active && remoteMessage.dateKey === todayKey
+      ? {
+          ...baseDailyContent,
+          text: remoteMessage.text,
+          badgeLabel: remoteMessage.title || baseDailyContent.badgeLabel,
+        }
+      : baseDailyContent;
+  const currentInvitation = StoryEngine.selectInvitationPhrase(
+    specials.invitations,
+    today,
+    TianjinClock.slotIndex4h(nowMillis),
+  );
+
+  // Core dates + visible custom dates synced from Firebase
+  const coreEvents: StoryEventDisplay[] = [
+    {
+      id: 'core_her_birthday',
+      title: 'Mon anniversaire',
+      category: 'anniversaire',
+      month: 12,
+      day: 30,
+    },
+    {
+      id: 'core_my_birthday',
+      title: 'Son anniversaire',
+      category: 'anniversaire',
+      month: 1,
+      day: 17,
+    },
+    {
+      id: 'core_couple_anniv',
+      title: 'Notre anniversaire',
+      category: 'anniversaire',
+      month: 7,
+      day: 22,
+      year: StoryEngine.DEFAULT_RELATIONSHIP_START.year,
+    },
+  ];
+
+  const allEvents: StoryEventDisplay[] = [
+    ...coreEvents,
+    ...remoteEvents.filter((ev) => ev.visible),
+  ].sort(
+    (a, b) =>
+      StoryEngine.daysUntilNextOccurrence(today, a.month, a.day) -
+      StoryEngine.daysUntilNextOccurrence(today, b.month, b.day),
+  );
+
+  return {
+    isReady: true,
+    todayYmd: today,
+    todayKey,
+    localTimeHm: TianjinClock.formatTimeHm(nowMillis),
+    dayOfWeekIso: dayIso,
+    dayNameFr: TianjinClock.dayOfWeekFrench(dayIso),
+    storyPosition,
+    dailyContent,
+    currentInvitation,
+    currentMood,
+    allMessages: messages,
+    specials,
+    prefs,
+    allEvents,
+  };
+}
+
+export default function App() {
+  const [currentTab, setCurrentTab] = useState<YouTab>('today');
+  const [showCreatorVault, setShowCreatorVault] = useState(false);
+  const [showRemoteEditor, setShowRemoteEditor] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const messagesRef = useRef<MessageItem[]>([]);
+  const specialsRef = useRef<SpecialMessagesBundle | null>(null);
+  const remoteMsgRef = useRef<RemoteDailyMessage | null>(null);
+  const remoteEventsRef = useRef<RemoteCustomEvent[]>([]);
+  const lastSyncMsRef = useRef<number>(0);
+  const lastSyncMsRef = useRef<number>(0);
+
+  const [uiState, setUiState] = useState<YouUiState>(() => {
+    const now = Date.now();
+    const today = TianjinClock.today(now);
+    const dayIso = TianjinClock.dayOfWeekIso(now);
+    return {
+      isReady: false,
+      todayYmd: today,
+      todayKey: ymdToDateKey(today),
+      localTimeHm: TianjinClock.formatTimeHm(now),
+      dayOfWeekIso: dayIso,
+      dayNameFr: TianjinClock.dayOfWeekFrench(dayIso),
+      storyPosition: StoryEngine.calculateStoryPosition(today),
+      dailyContent: null,
+      currentInvitation: 'Ouvre-moi ❤️',
+      currentMood: HeartMood.SMILE,
+      allMessages: [],
+      specials: null,
+      prefs: DEFAULT_PREFERENCES,
+      allEvents: [],
+    };
+  });
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  const recompute = useCallback((nextPrefs: AppPreferences, nowMillis: number = Date.now()) => {
+    const specials = specialsRef.current ?? FALLBACK_SPECIALS;
+    setUiState(
+      computeUiState(
+        messagesRef.current,
+        specials,
+        nextPrefs,
+        nowMillis,
+        remoteMsgRef.current,
+        remoteEventsRef.current,
+      ),
+    );
+  }, []);
+
+  const syncRemote = useCallback(
+    async (todayKey: string, force: boolean = false) => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      const now = Date.now();
+      if (!force && now - lastSyncMsRef.current < SYNC_THROTTLE_MS) return;
+      lastSyncMsRef.current = now;
+
+      const [, msg, evs] = await Promise.all([
+        flushPendingReadReceipts(),
+        fetchActiveDailyMessage(todayKey),
+        fetchVisibleCustomEvents(),
+      ]);
+      remoteMsgRef.current = msg;
+      remoteEventsRef.current = evs;
+      if (specialsRef.current) {
+        recompute(preferencesStore.load(), Date.now());
+      }
+    },
+    [recompute],
+  );
+
+  // Load embedded JSON library, cached remote state, record local receipt, and refresh once
+  useEffect(() => {
+    let active = true;
+
+    async function boot() {
+      const [msgsResult, specResult] = await Promise.allSettled([loadMessages(), loadSpecials()]);
+      if (!active) return;
+
+      const loadedMessages = msgsResult.status === 'fulfilled' ? msgsResult.value : [];
+      const loadedSpecials =
+        specResult.status === 'fulfilled' ? specResult.value : FALLBACK_SPECIALS;
+
+      messagesRef.current = loadedMessages;
+      specialsRef.current = loadedSpecials;
+
+      const now = Date.now();
+      const todayKey = TianjinClock.todayKey(now);
+      remoteMsgRef.current = readCachedDailyMessage(todayKey);
+      remoteEventsRef.current = readCachedEvents();
+
+      const updatedPrefs = preferencesStore.ensureRandomThemeAndRecordOpen(todayKey);
+      recordLocalReadReceipt(todayKey, now);
+
+      setUiState(
+        computeUiState(
+          loadedMessages,
+          loadedSpecials,
+          updatedPrefs,
+          now,
+          remoteMsgRef.current,
+          remoteEventsRef.current,
+        ),
+      );
+
+      // Single lightweight remote check + receipt flush after immediate local render
+      void syncRemote(todayKey, true);
+    }
+
+    boot();
+
+    return () => {
+      active = false;
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, [syncRemote]);
+
+  // Energy-efficient clock watcher: pauses completely when tab is hidden,
+  // flushes queued offline receipts as soon as internet reconnects.
+  useEffect(() => {
+    let timeoutId: number | null = null;
+
+    const clearTimer = () => {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+    };
+
+    const scheduleNextTick = () => {
+      clearTimer();
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      const msUntilNextMinute = 60_000 - (now % 60_000) + 50;
+      timeoutId = window.setTimeout(() => {
+        if (!specialsRef.current || document.visibilityState !== 'visible') return;
+        const tickNow = Date.now();
+        const newKey = TianjinClock.todayKey(tickNow);
+        const currentPrefs = preferencesStore.load();
+        const dayChanged = currentPrefs.lastRevealedDateKey !== newKey;
+        const nextPrefs = dayChanged
+          ? preferencesStore.ensureRandomThemeAndRecordOpen(newKey)
+          : currentPrefs;
+        if (dayChanged) {
+          recordLocalReadReceipt(newKey, tickNow);
+        }
+        recompute(nextPrefs, tickNow);
+        if (dayChanged) {
+          void syncRemote(newKey, true);
+        }
+        scheduleNextTick();
+      }, msUntilNextMinute);
+    };
+
+    const handleVisibility = () => {
+      const hidden = document.visibilityState !== 'visible';
+      document.documentElement.toggleAttribute('data-page-hidden', hidden);
+      if (hidden) {
+        clearTimer();
+      } else {
+        if (specialsRef.current) {
+          const now = Date.now();
+          const todayKey = TianjinClock.todayKey(now);
+          const nextPrefs = preferencesStore.ensureRandomThemeAndRecordOpen(todayKey);
+          recordLocalReadReceipt(todayKey, now);
+          recompute(nextPrefs, now);
+          void syncRemote(todayKey, false);
+        }
+        scheduleNextTick();
+      }
+    };
+
+    const handleOnline = () => {
+      const todayKey = TianjinClock.todayKey(Date.now());
+      void flushPendingReadReceipts();
+      void syncRemote(todayKey, false);
+    };
+
+    handleVisibility();
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      clearTimer();
+      document.documentElement.removeAttribute('data-page-hidden');
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [recompute, syncRemote]);
+
+  const palette = useMemo(
+    () => resolveYouPalette(uiState.prefs.themeMode, uiState.prefs.randomThemeIndex),
+    [uiState.prefs.themeMode, uiState.prefs.randomThemeIndex],
+  );
+
+  // Sync browser chrome background color with active palette
+  useEffect(() => {
+    document.body.style.backgroundColor = palette.background;
+  }, [palette.background]);
+
+  const handleSetThemeMode = useCallback(
+    (mode: ThemeMode) => {
+      const next = preferencesStore.updateThemeMode(mode);
+      recompute(next);
+    },
+    [recompute],
+  );
+
+  const handleSetMessageFontSize = useCallback(
+    (sizeSp: number) => {
+      const next = preferencesStore.updateMessageFontSize(sizeSp);
+      recompute(next);
+    },
+    [recompute],
+  );
+
+  const handleUpdateReminders = useCallback(
+    (enabled: boolean, hour: number, minute: number) => {
+      const next = preferencesStore.updateReminderSettings(enabled, hour, minute);
+      recompute(next);
+    },
+    [recompute],
+  );
+
+  const handleSaveWidgetStyle = useCallback(
+    (style: WidgetStyle) => {
+      const next = preferencesStore.saveWidgetStyle(style);
+      recompute(next);
+      showToast('Widget mis à jour');
+    },
+    [recompute, showToast],
+  );
+
+  const cssVars = {
+    '--you-primary': palette.primary,
+    '--you-surface': palette.surface,
+  } as CSSProperties;
+
+  const renderNavIcon = (id: YouTab, selected: boolean) => {
+    const strokeWidth = selected ? 2.2 : 1.7;
+    switch (id) {
+      case 'today':
+        return (
+          <Heart
+            size={21}
+            strokeWidth={strokeWidth}
+            fill={selected ? 'currentColor' : 'none'}
+          />
+        );
+      case 'story':
+        return <BookOpen size={21} strokeWidth={strokeWidth} />;
+      case 'widget':
+        return (
+          <LayoutGrid
+            size={21}
+            strokeWidth={strokeWidth}
+            fill={selected ? 'currentColor' : 'none'}
+          />
+        );
+      case 'settings':
+        return <Settings size={21} strokeWidth={strokeWidth} />;
+    }
+  };
+
+  return (
+    <div
+      className="relative flex h-full w-full flex-col min-[600px]:flex-row overflow-hidden"
+      style={{
+        ...cssVars,
+        backgroundColor: palette.background,
+        color: palette.onBackground,
+      }}
+    >
+      {/* Left Navigation Rail for viewports >= 600px */}
+      <nav
+        aria-label="Navigation principale"
+        className="hidden min-[600px]:flex w-[84px] shrink-0 flex-col items-center gap-3 py-6 z-20"
+        style={{ backgroundColor: palette.surface }}
+      >
+        {NAV_ITEMS.map((item) => {
+          const selected = !showCreatorVault && !showRemoteEditor && currentTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setShowCreatorVault(false);
+                setShowRemoteEditor(false);
+                setCurrentTab(item.id);
+              }}
+              className="flex w-full flex-col items-center gap-1 py-1 cursor-pointer group"
+            >
+              <span
+                className="flex h-8 w-14 items-center justify-center rounded-full transition-colors"
+                style={{
+                  backgroundColor: selected ? palette.surfaceVariant : 'transparent',
+                  color: selected ? palette.onBackground : palette.onSurfaceMuted,
+                }}
+              >
+                {renderNavIcon(item.id, selected)}
+              </span>
+              <span
+                className="text-[11px] font-medium tracking-[0.2px]"
+                style={{ color: selected ? palette.onBackground : palette.onSurfaceMuted }}
+              >
+                {item.label}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Main content area */}
+      <main className="relative flex min-h-0 flex-1 overflow-hidden">
+        {!uiState.isReady ? (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-3">
+            <YouHeartLogo size={34} />
+            <span
+              className="font-display text-[26px] font-normal leading-[34px]"
+              style={{ color: palette.onBackground }}
+            >
+              You
+            </span>
+            <div
+              className="mt-1 h-5 w-5 animate-spin rounded-full border-2 border-t-transparent"
+              style={{
+                borderColor: hexToRgba(palette.primary, 0.25),
+                borderTopColor: palette.primary,
+              }}
+            />
+          </div>
+        ) : showCreatorVault ? (
+          <Suspense
+            fallback={
+              <div className="flex h-full w-full items-center justify-center">
+                <div
+                  className="h-5 w-5 animate-spin rounded-full border-2 border-t-transparent"
+                  style={{
+                    borderColor: hexToRgba(palette.primary, 0.25),
+                    borderTopColor: palette.primary,
+                  }}
+                />
+              </div>
+            }
+          >
+            <CreatorVaultScreen
+              state={uiState}
+              palette={palette}
+              onClose={() => setShowCreatorVault(false)}
+              onRemoteChanged={() => void syncRemote(TianjinClock.todayKey(Date.now()), true)}
+              onToast={showToast}
+            />
+          </Suspense>
+        ) : showRemoteEditor ? (
+          <Suspense
+            fallback={
+              <div className="flex h-full w-full items-center justify-center">
+                <div
+                  className="h-5 w-5 animate-spin rounded-full border-2 border-t-transparent"
+                  style={{
+                    borderColor: hexToRgba(palette.primary, 0.25),
+                    borderTopColor: palette.primary,
+                  }}
+                />
+              </div>
+            }
+          >
+            <RemoteEditorScreen
+              todayKey={uiState.todayKey}
+              palette={palette}
+              onClose={() => setShowRemoteEditor(false)}
+              onRemoteChanged={() => void syncRemote(TianjinClock.todayKey(Date.now()), true)}
+              onToast={showToast}
+            />
+          </Suspense>
+        ) : (
+          <div key={currentTab} className="animate-tab-fade flex h-full w-full">
+            {currentTab === 'today' && (
+              <HomeScreen
+                state={uiState}
+                palette={palette}
+                onCopyMessage={() => showToast('Message copié')}
+                onOpenHiddenVault={() => setShowCreatorVault(true)}
+              />
+            )}
+            {currentTab === 'story' && <StoryScreen state={uiState} palette={palette} />}
+            {currentTab === 'widget' && (
+              <WidgetStudioScreen
+                state={uiState}
+                palette={palette}
+                onSaveStyle={handleSaveWidgetStyle}
+                onMessageToast={showToast}
+              />
+            )}
+            {currentTab === 'settings' && (
+              <SettingsScreen
+                state={uiState}
+                palette={palette}
+                onSetThemeMode={handleSetThemeMode}
+                onSetMessageFontSize={handleSetMessageFontSize}
+                onUpdateReminders={handleUpdateReminders}
+                onMessageToast={showToast}
+                onOpenHiddenRemote={() => setShowRemoteEditor(true)}
+              />
+            )}
+          </div>
+        )}
+
+        {/* Snackbar toast */}
+        {toast && (
+          <div className="pointer-events-none fixed bottom-[88px] min-[600px]:bottom-6 left-1/2 z-50 -translate-x-1/2">
+            <div
+              className="rounded-xl px-4 py-2.5 text-[13px] font-medium shadow-lg whitespace-nowrap"
+              style={{
+                backgroundColor: palette.isDark ? palette.onBackground : '#2C2422',
+                color: palette.isDark ? palette.background : '#F7F1EC',
+              }}
+            >
+              {toast}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Bottom Navigation Bar for mobile viewports < 600px */}
+      <nav
+        aria-label="Navigation principale"
+        className="flex min-[600px]:hidden h-[72px] shrink-0 items-center justify-around px-2 z-20"
+        style={{
+          backgroundColor: palette.surface,
+          boxShadow: palette.isDark
+            ? '0 -1px 0 rgba(255,255,255,0.06)'
+            : '0 -1px 8px rgba(51,36,37,0.06)',
+        }}
+      >
+        {NAV_ITEMS.map((item) => {
+          const selected = !showCreatorVault && !showRemoteEditor && currentTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setShowCreatorVault(false);
+                setShowRemoteEditor(false);
+                setCurrentTab(item.id);
+              }}
+              className="flex flex-1 flex-col items-center justify-center gap-1 py-1 cursor-pointer"
+            >
+              <span
+                className="flex h-8 w-14 items-center justify-center rounded-full transition-colors"
+                style={{
+                  backgroundColor: selected ? palette.surfaceVariant : 'transparent',
+                  color: selected ? palette.onBackground : palette.onSurfaceMuted,
+                }}
+              >
+                {renderNavIcon(item.id, selected)}
+              </span>
+              <span
+                className="text-[11px] font-medium leading-[15px] tracking-[0.2px]"
+                style={{ color: selected ? palette.onBackground : palette.onSurfaceMuted }}
+              >
+                {item.label}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+    </div>
+  );
+}
