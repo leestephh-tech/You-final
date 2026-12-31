@@ -1,6 +1,6 @@
 import { useRef } from 'react';
-import { Check, Palette, Type } from 'lucide-react';
-import { ThemeMode } from '../data/models';
+import { Check, LayoutGrid, Palette, Type } from 'lucide-react';
+import { ThemeMode, WidgetOpenMode } from '../data/models';
 import { hexToRgba, YouPaletteSpec } from '../theme/palettes';
 import { YouUiState } from '../types/uiState';
 
@@ -9,6 +9,7 @@ interface SettingsScreenProps {
   palette: YouPaletteSpec;
   onSetThemeMode: (mode: ThemeMode) => void;
   onSetMessageFontSize: (sizeSp: number) => void;
+  onSetWidgetOpenMode: (mode: WidgetOpenMode) => void;
   onOpenHiddenRemote: () => void;
 }
 
@@ -17,6 +18,7 @@ export function SettingsScreen({
   palette,
   onSetThemeMode,
   onSetMessageFontSize,
+  onSetWidgetOpenMode,
   onOpenHiddenRemote,
 }: SettingsScreenProps) {
   const tapCountRef = useRef(0);
@@ -35,7 +37,7 @@ export function SettingsScreen({
       onOpenHiddenRemote();
     }
   };
-  const { themeMode, messageFontSizeSp } = state.prefs;
+  const { themeMode, messageFontSizeSp, widgetOpenMode } = state.prefs;
 
   const sliderPct = ((messageFontSizeSp - 18) / (34 - 18)) * 100;
 
@@ -135,8 +137,45 @@ export function SettingsScreen({
               lineHeight: `${Math.round(messageFontSizeSp * 1.35)}px`,
             }}
           >
-            Un mot doux pour toi.
+            Adriane manjakely ♥️
           </p>
+        </div>
+
+        {/* 3. Widget transparency mode after opening */}
+        <div
+          className="flex w-full flex-col gap-3 rounded-[24px] p-5"
+          style={{ backgroundColor: palette.surface }}
+        >
+          <div className="flex items-center gap-2.5">
+            <LayoutGrid size={20} style={{ color: palette.primary }} />
+            <span
+              className="text-[15px] font-semibold tracking-[0.1px]"
+              style={{ color: palette.onBackground }}
+            >
+              Widget après ouverture
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <AmbianceChip
+              selected={widgetOpenMode === WidgetOpenMode.FILLED}
+              label="Fond rempli"
+              palette={palette}
+              onClick={() => onSetWidgetOpenMode(WidgetOpenMode.FILLED)}
+            />
+            <AmbianceChip
+              selected={widgetOpenMode === WidgetOpenMode.BG_TRANSPARENT}
+              label="Fond transparent"
+              palette={palette}
+              onClick={() => onSetWidgetOpenMode(WidgetOpenMode.BG_TRANSPARENT)}
+            />
+            <AmbianceChip
+              selected={widgetOpenMode === WidgetOpenMode.ALL_TRANSPARENT}
+              label="Tout transparent"
+              palette={palette}
+              onClick={() => onSetWidgetOpenMode(WidgetOpenMode.ALL_TRANSPARENT)}
+            />
+          </div>
         </div>
 
         <div className="h-5" />

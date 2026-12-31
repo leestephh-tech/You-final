@@ -1,4 +1,5 @@
-import { WidgetStyle } from '../data/models';
+import { WidgetOpenMode, WidgetStyle } from '../data/models';
+import { RemoteMoodOverride } from '../data/remoteRepository';
 
 interface YouWidgetNativePlugin {
   syncWidget(payload: {
@@ -10,7 +11,11 @@ interface YouWidgetNativePlugin {
     shape: string;
     bgColor: string;
     inkColor: string;
+    openMode: string;
+    moodOverride: string;
   }): Promise<{ ok?: boolean }>;
+  setStatusBarStyle(payload: { bgColor: string; isDark: boolean }): Promise<{ ok?: boolean }>;
+  showWordNotification(payload: { title: string; body: string }): Promise<{ shown?: boolean }>;
   pinWidget(): Promise<{ supported?: boolean }>;
   openExternalUrl(payload: { url: string }): Promise<{ opened?: boolean }>;
 }
@@ -35,6 +40,8 @@ export async function syncNativeWidget(payload: {
   style: WidgetStyle;
   bgColor: string;
   inkColor: string;
+  openMode: WidgetOpenMode;
+  moodOverride: RemoteMoodOverride;
 }): Promise<void> {
   const plugin = getNativeWidgetPlugin();
   if (!plugin) return;
@@ -48,10 +55,45 @@ export async function syncNativeWidget(payload: {
       shape: payload.style.shape,
       bgColor: payload.bgColor,
       inkColor: payload.inkColor,
+      openMode: payload.openMode,
+      moodOverride: payload.moodOverride,
     });
   } catch {
     // Ignore when native plugin is unavailable
   }
+}
+
+export async function syncNativeStatusBar(bgColor: string, isDark: boolean): Promise<void> {
+  const plugin = getNativeWidgetPlugin();
+  if (!plugin?.setStatusBarStyle) return;
+  try {
+    await plugin.setStatusBarStyle({ bgColor, isDark });
+  } catch {
+    // Ignore when native plugin is unavailable
+  }
+}
+
+export async function notifyDiscreetWord(title: string, body: string): Promise<boolean> {
+  const plugin = getNativeWidgetPlugin();
+  if (plugin?.showWordNotification) {
+    try {
+      const res = await plugin.showWordNotification({ title, body });
+      return Boolean(res?.shown);
+    } catch {
+      return false;
+    }
+  }
+  if (typeof window !== 'undefined' && 'Notification' in window) {
+    try {
+      if (Notification.permission === 'granted') {
+        new Notification(title, { body });
+        return true;
+      }
+    } catch {
+      // Ignore web notification errors
+    }
+  }
+  return false;
 }
 
 export async function pinNativeWidget(): Promise<'pinned' | 'unsupported' | 'web'> {

@@ -2,6 +2,7 @@ import {
   AppPreferences,
   DEFAULT_PREFERENCES,
   ThemeMode,
+  WidgetOpenMode,
   WidgetShape,
   WidgetStyle,
 } from './models';
@@ -32,6 +33,12 @@ function normalizePreferences(raw: Partial<AppPreferences> | null): AppPreferenc
     ? (rawWidget.shape as WidgetShape)
     : WidgetShape.ROUNDED;
 
+  const widgetOpenMode = Object.values(WidgetOpenMode).includes(
+    raw.widgetOpenMode as WidgetOpenMode,
+  )
+    ? (raw.widgetOpenMode as WidgetOpenMode)
+    : WidgetOpenMode.ALL_TRANSPARENT;
+
   return {
     lastOpenedDateKey: typeof raw.lastOpenedDateKey === 'string' ? raw.lastOpenedDateKey : null,
     lastRevealedDateKey: typeof raw.lastRevealedDateKey === 'string' ? raw.lastRevealedDateKey : null,
@@ -50,6 +57,7 @@ function normalizePreferences(raw: Partial<AppPreferences> | null): AppPreferenc
       shape,
       bgColorHex: normalizeHexColor(rawWidget?.bgColorHex),
     },
+    widgetOpenMode,
   };
 }
 
@@ -124,5 +132,9 @@ export const preferencesStore = {
         bgColorHex: normalizeHexColor(style.bgColorHex),
       },
     });
+  },
+
+  updateWidgetOpenMode(mode: WidgetOpenMode): AppPreferences {
+    return this.save({ ...this.load(), widgetOpenMode: mode });
   },
 };

@@ -96,6 +96,19 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidAppConfig(data) {
+      return data.keys().hasAll(['moodOverride', 'hiddenCoreIds', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['moodOverride', 'hiddenCoreIds', 'updatedAt', 'updatedBy'])
+        && data.moodOverride is string
+        && data.moodOverride in ['AUTO', 'SMILE', 'ANNOYED', 'ANGRY', 'SAD_RED_ALERT', 'SLEEP']
+        && data.hiddenCoreIds is list
+        && data.hiddenCoreIds.size() <= 3
+        && data.hiddenCoreIds.hasOnly(['core_her_birthday', 'core_my_birthday', 'core_couple_anniv'])
+        && data.updatedAt == request.time
+        && data.updatedBy is string
+        && data.updatedBy == request.auth.uid;
+    }
+
     // Trusted admin UID markers (never writable or listable from clients)
     match /admins/{adminId} {
       allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
@@ -151,6 +164,22 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['readAtIso', 'localTimeLabel', 'updatedAt'])
         && isAdmin();
       allow delete: if isSignedIn() && isValidDateKey(dateKey) && isAdmin();
+    }
+
+    // Shared app configuration (remote mood override and hidden built-in dates)
+    match /appState/{docId} {
+      allow get: if docId == 'config';
+      allow list: if isAdmin();
+      allow create: if isSignedIn()
+        && docId == 'config'
+        && isValidAppConfig(incoming())
+        && isAdmin();
+      allow update: if isSignedIn()
+        && docId == 'config'
+        && isValidAppConfig(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['moodOverride', 'hiddenCoreIds', 'updatedAt', 'updatedBy'])
+        && isAdmin();
+      allow delete: if isSignedIn() && docId == 'config' && isAdmin();
     }
   }
 }

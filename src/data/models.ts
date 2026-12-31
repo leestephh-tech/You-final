@@ -50,6 +50,12 @@ export enum WidgetShape {
   SOFT_SQUARE = 'SOFT_SQUARE',
 }
 
+export enum WidgetOpenMode {
+  FILLED = 'FILLED',
+  BG_TRANSPARENT = 'BG_TRANSPARENT',
+  ALL_TRANSPARENT = 'ALL_TRANSPARENT',
+}
+
 export interface WidgetStyle {
   alphaPercent: number;
   cornerRadiusDp: number;
@@ -70,6 +76,7 @@ export interface AppPreferences {
   reminderMinute: number;
   lastNotifiedDateKey: string | null;
   widgetStyle: WidgetStyle;
+  widgetOpenMode: WidgetOpenMode;
 }
 
 export const DEFAULT_PREFERENCES: AppPreferences = {
@@ -90,4 +97,5 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
     shape: WidgetShape.ROUNDED,
     bgColorHex: null,
   },
+  widgetOpenMode: WidgetOpenMode.ALL_TRANSPARENT,
 };

@@ -12,7 +12,7 @@ export function categoryLabel(category: string): string {
     case 'amour':
       return "Mot d'amour";
     case 'romantique':
-      return 'Instant romantique';
+      return 'Verset biblique';
     case 'pensees':
       return 'Pensée douce';
     case 'motivation':

@@ -203,7 +203,7 @@ export function HomeScreen({
             )}
 
             <p
-              className="font-display w-full text-center font-normal [text-wrap:balance]"
+              className="font-display w-full whitespace-pre-line text-center font-normal [text-wrap:balance]"
               style={{
                 color: palette.onBackground,
                 fontSize: `${fontSize}px`,

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, Plus, Smartphone } from 'lucide-react';
 import { HEART_MOOD_META, HeartMood, resolveMoodInvitation } from '../core/heartMood';
-import { WidgetShape, WidgetStyle } from '../data/models';
+import { WidgetOpenMode, WidgetShape, WidgetStyle } from '../data/models';
 import {
   autoContrastColorsFor,
   contrastInkForHex,
@@ -122,7 +122,7 @@ export function WidgetStudioScreen({
               </div>
 
               <p
-                className="font-display w-full line-clamp-3 text-center [text-wrap:balance]"
+                className="font-display w-full whitespace-pre-line line-clamp-3 text-center [text-wrap:balance]"
                 style={{
                   color: ink,
                   fontSize: `${draft.fontSizeSp}px`,
@@ -146,7 +146,11 @@ export function WidgetStudioScreen({
           className="-mt-2 text-center text-[11px]"
           style={{ color: palette.onSurfaceMuted }}
         >
-          Le widget et son texte deviennent entièrement transparents après ouverture jusqu&apos;à la prochaine lettre.
+          {state.prefs.widgetOpenMode === WidgetOpenMode.FILLED
+            ? 'Le fond et la lettre restent visibles après ouverture.'
+            : state.prefs.widgetOpenMode === WidgetOpenMode.BG_TRANSPARENT
+              ? "Seul le fond devient transparent après ouverture jusqu'à la prochaine lettre."
+              : "Le widget et son texte deviennent entièrement transparents après ouverture jusqu'à la prochaine lettre."}
         </p>
 
         {/* Customization card */}

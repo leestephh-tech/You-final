@@ -22,25 +22,39 @@ import {
   SpecialMessagesBundle,
   StoryEventDisplay,
   ThemeMode,
+  WidgetOpenMode,
   WidgetStyle,
 } from './data/models';
 import { preferencesStore } from './data/preferencesStore';
 import {
+  CORE_STORY_EVENTS,
+  DEFAULT_APP_CONFIG,
   fetchActiveDailyMessage,
+  fetchRemoteAppConfig,
   fetchVisibleCustomEvents,
   flushPendingReadReceipts,
+  markMessageNotified,
   markRemoteSynced,
+  readCachedAppConfig,
   readCachedDailyMessage,
   readCachedEvents,
   recordLocalReadReceipt,
+  RemoteAppConfig,
   RemoteCustomEvent,
   RemoteDailyMessage,
+  RemoteMoodOverride,
+  shouldNotifyForMessage,
   shouldSyncRemote,
   subscribeActiveDailyMessage,
+  subscribeRemoteAppConfig,
 } from './data/remoteRepository';
 import { hexToRgba, resolveWidgetColors, resolveYouPalette } from './theme/palettes';
 import { YouUiState } from './types/uiState';
-import { syncNativeWidget } from './native/widgetBridge';
+import {
+  notifyDiscreetWord,
+  syncNativeStatusBar,
+  syncNativeWidget,
+} from './native/widgetBridge';
 import { YouHeartLogo } from './components/HeartMoodIcon';
 import { HomeScreen } from './screens/HomeScreen';
 import { StoryScreen } from './screens/StoryScreen';
@@ -72,6 +86,7 @@ function computeUiState(
   nowMillis: number,
   remoteMessage: RemoteDailyMessage | null,
   remoteEvents: RemoteCustomEvent[],
+  remoteConfig: RemoteAppConfig,
 ): YouUiState {
   const today = TianjinClock.today(nowMillis);
   const todayKey = ymdToDateKey(today);
@@ -83,7 +98,11 @@ function computeUiState(
   const openedYesterday =
     prefs.lastRevealedDateKey === yesterdayKey || prefs.lastOpenedDateKey === yesterdayKey;
 
-  const currentMood = resolveHeartMood(hour, openedToday, openedYesterday);
+  const autoMood = resolveHeartMood(hour, openedToday, openedYesterday);
+  const currentMood =
+    remoteConfig.moodOverride !== 'AUTO'
+      ? (remoteConfig.moodOverride as HeartMood)
+      : autoMood;
   const storyPosition = StoryEngine.calculateStoryPosition(today);
   const baseDailyContent = DailyMessageResolver.resolve(today, messages, specials);
   const dailyContent =
@@ -100,36 +119,39 @@ function computeUiState(
     TianjinClock.slotIndex4h(nowMillis),
   );
 
-  // Core dates + visible custom dates synced from Firebase
-  const coreEvents: StoryEventDisplay[] = [
-    {
-      id: 'core_her_birthday',
-      title: 'Mon anniversaire',
-      category: 'anniversaire',
-      month: 12,
-      day: 30,
-    },
-    {
-      id: 'core_my_birthday',
-      title: 'Son anniversaire',
-      category: 'anniversaire',
-      month: 1,
-      day: 17,
-    },
-    {
-      id: 'core_couple_anniv',
-      title: 'Notre anniversaire',
-      category: 'anniversaire',
-      month: 7,
-      day: 22,
-      year: StoryEngine.DEFAULT_RELATIONSHIP_START.year,
-    },
-  ];
+  // Merge built-in dates (overridable/hideable online) with custom dates from Firebase
+  const hiddenSet = new Set<string>(remoteConfig.hiddenCoreIds);
+  const mergedMap = new Map<string, StoryEventDisplay>();
+  for (const coreEv of CORE_STORY_EVENTS) {
+    if (!hiddenSet.has(coreEv.id)) {
+      mergedMap.set(coreEv.id, {
+        id: coreEv.id,
+        title: coreEv.title,
+        category: coreEv.category,
+        month: coreEv.month,
+        day: coreEv.day,
+        year: coreEv.year,
+        message: coreEv.message,
+      });
+    }
+  }
+  for (const ev of remoteEvents) {
+    if (!ev.visible) {
+      mergedMap.delete(ev.id);
+    } else if (!hiddenSet.has(ev.id)) {
+      mergedMap.set(ev.id, {
+        id: ev.id,
+        title: ev.title,
+        category: ev.category,
+        month: ev.month,
+        day: ev.day,
+        year: ev.year,
+        message: ev.message,
+      });
+    }
+  }
 
-  const allEvents: StoryEventDisplay[] = [
-    ...coreEvents,
-    ...remoteEvents.filter((ev) => ev.visible),
-  ].sort(
+  const allEvents: StoryEventDisplay[] = Array.from(mergedMap.values()).sort(
     (a, b) =>
       StoryEngine.daysUntilNextOccurrence(today, a.month, a.day) -
       StoryEngine.daysUntilNextOccurrence(today, b.month, b.day),
@@ -164,6 +186,8 @@ export default function App() {
   const specialsRef = useRef<SpecialMessagesBundle | null>(null);
   const remoteMsgRef = useRef<RemoteDailyMessage | null>(null);
   const remoteEventsRef = useRef<RemoteCustomEvent[]>([]);
+  const remoteConfigRef = useRef<RemoteAppConfig>(DEFAULT_APP_CONFIG);
+  const [remoteMoodOverride, setRemoteMoodOverride] = useState<RemoteMoodOverride>('AUTO');
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const [uiState, setUiState] = useState<YouUiState>(() => {
@@ -209,6 +233,7 @@ export default function App() {
         nowMillis,
         remoteMsgRef.current,
         remoteEventsRef.current,
+        remoteConfigRef.current,
       ),
     );
   }, []);
@@ -218,10 +243,26 @@ export default function App() {
     const todayKey = TianjinClock.todayKey(now);
     remoteMsgRef.current = readCachedDailyMessage(todayKey);
     remoteEventsRef.current = readCachedEvents();
+    remoteConfigRef.current = readCachedAppConfig();
+    setRemoteMoodOverride(remoteConfigRef.current.moodOverride);
     if (specialsRef.current) {
       recompute(preferencesStore.load(), now);
     }
   }, [recompute]);
+
+  const handleIncomingDailyMessage = useCallback(
+    (msg: RemoteDailyMessage | null) => {
+      remoteMsgRef.current = msg;
+      if (msg && shouldNotifyForMessage(msg)) {
+        markMessageNotified(msg);
+        void notifyDiscreetWord('You', "Un petit mot t'attend…");
+      }
+      if (specialsRef.current) {
+        recompute(preferencesStore.load(), Date.now());
+      }
+    },
+    [recompute],
+  );
 
   const syncRemote = useCallback(
     async (todayKey: string, force: boolean = false) => {
@@ -229,18 +270,18 @@ export default function App() {
       await flushPendingReadReceipts();
       if (!force && !shouldSyncRemote(todayKey, SYNC_THROTTLE_MS)) return;
 
-      const [msg, evs] = await Promise.all([
+      const [msg, evs, cfg] = await Promise.all([
         fetchActiveDailyMessage(todayKey),
         fetchVisibleCustomEvents(),
+        fetchRemoteAppConfig(),
       ]);
       markRemoteSynced(todayKey);
-      remoteMsgRef.current = msg;
       remoteEventsRef.current = evs;
-      if (specialsRef.current) {
-        recompute(preferencesStore.load(), Date.now());
-      }
+      remoteConfigRef.current = cfg;
+      setRemoteMoodOverride(cfg.moodOverride);
+      handleIncomingDailyMessage(msg);
     },
-    [recompute],
+    [handleIncomingDailyMessage],
   );
 
   // Load embedded JSON library, cached remote state, record local receipt, and refresh when stale
@@ -262,6 +303,8 @@ export default function App() {
       const todayKey = TianjinClock.todayKey(now);
       remoteMsgRef.current = readCachedDailyMessage(todayKey);
       remoteEventsRef.current = readCachedEvents();
+      remoteConfigRef.current = readCachedAppConfig();
+      setRemoteMoodOverride(remoteConfigRef.current.moodOverride);
 
       const updatedPrefs = preferencesStore.ensureRandomThemeAndRecordOpen(todayKey);
       recordLocalReadReceipt(todayKey, now);
@@ -274,6 +317,7 @@ export default function App() {
           now,
           remoteMsgRef.current,
           remoteEventsRef.current,
+          remoteConfigRef.current,
         ),
       );
 
@@ -363,16 +407,20 @@ export default function App() {
     };
   }, [recompute, syncRemote]);
 
-  // Live single-doc listener for today's override message while app is visible and online
-  // (0 reads when idle; updates immediately when edited/disabled/deleted from another device)
+  // Live single-doc listeners for today's message and shared app config (mood override / hidden core dates)
   useEffect(() => {
     if (!uiState.isReady) return;
-    let unsubscribe: (() => void) | null = null;
+    let unsubMsg: (() => void) | null = null;
+    let unsubCfg: (() => void) | null = null;
 
     const stopListening = () => {
-      if (unsubscribe) {
-        unsubscribe();
-        unsubscribe = null;
+      if (unsubMsg) {
+        unsubMsg();
+        unsubMsg = null;
+      }
+      if (unsubCfg) {
+        unsubCfg();
+        unsubCfg = null;
       }
     };
 
@@ -380,8 +428,10 @@ export default function App() {
       stopListening();
       if (document.visibilityState !== 'visible') return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      unsubscribe = subscribeActiveDailyMessage(uiState.todayKey, (msg) => {
-        remoteMsgRef.current = msg;
+      unsubMsg = subscribeActiveDailyMessage(uiState.todayKey, handleIncomingDailyMessage);
+      unsubCfg = subscribeRemoteAppConfig((cfg) => {
+        remoteConfigRef.current = cfg;
+        setRemoteMoodOverride(cfg.moodOverride);
         if (specialsRef.current) {
           recompute(preferencesStore.load(), Date.now());
         }
@@ -398,17 +448,18 @@ export default function App() {
       window.removeEventListener('online', startListening);
       window.removeEventListener('offline', stopListening);
     };
-  }, [uiState.isReady, uiState.todayKey, recompute]);
+  }, [uiState.isReady, uiState.todayKey, recompute, handleIncomingDailyMessage]);
 
   const palette = useMemo(
     () => resolveYouPalette(uiState.prefs.themeMode, uiState.prefs.randomThemeIndex),
     [uiState.prefs.themeMode, uiState.prefs.randomThemeIndex],
   );
 
-  // Sync browser chrome background color with active palette
+  // Sync browser chrome and native Android status bar background/icon contrast
   useEffect(() => {
     document.body.style.backgroundColor = palette.background;
-  }, [palette.background]);
+    void syncNativeStatusBar(palette.background, palette.isDark);
+  }, [palette.background, palette.isDark]);
 
   // Keep native Android home screen widget and launcher mood icon synced inside the APK
   useEffect(() => {
@@ -424,6 +475,8 @@ export default function App() {
       style: uiState.prefs.widgetStyle,
       bgColor: bg,
       inkColor: ink,
+      openMode: uiState.prefs.widgetOpenMode,
+      moodOverride: remoteMoodOverride,
     });
   }, [
     uiState.isReady,
@@ -432,6 +485,8 @@ export default function App() {
     uiState.storyPosition.page,
     uiState.prefs.randomThemeIndex,
     uiState.prefs.widgetStyle,
+    uiState.prefs.widgetOpenMode,
+    remoteMoodOverride,
   ]);
 
   const handleSetThemeMode = useCallback(
@@ -457,6 +512,14 @@ export default function App() {
       showToast('Widget mis à jour');
     },
     [recompute, showToast],
+  );
+
+  const handleSetWidgetOpenMode = useCallback(
+    (mode: WidgetOpenMode) => {
+      const next = preferencesStore.updateWidgetOpenMode(mode);
+      recompute(next);
+    },
+    [recompute],
   );
 
   const handleTouchStart = useCallback(
@@ -529,7 +592,7 @@ export default function App() {
 
   return (
     <div
-      className="relative flex h-full w-full flex-col min-[600px]:flex-row overflow-hidden"
+      className="relative flex h-full w-full flex-col min-[600px]:flex-row overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
       style={{
         ...cssVars,
         backgroundColor: palette.background,
@@ -669,6 +732,7 @@ export default function App() {
                 palette={palette}
                 onSetThemeMode={handleSetThemeMode}
                 onSetMessageFontSize={handleSetMessageFontSize}
+                onSetWidgetOpenMode={handleSetWidgetOpenMode}
                 onOpenHiddenRemote={() => setShowRemoteEditor(true)}
               />
             )}

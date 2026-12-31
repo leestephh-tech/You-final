@@ -1,37 +1,55 @@
-import { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  User,
+} from 'firebase/auth';
 import { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   CalendarPlus,
+  Check,
   CheckCheck,
   Eye,
   EyeOff,
   LogOut,
   Pencil,
   RefreshCw,
+  RotateCcw,
   Send,
+  Smile,
   Trash2,
   X,
 } from 'lucide-react';
 import { auth, googleProvider } from '../firebase';
 import {
+  CORE_EVENT_IDS,
+  CORE_STORY_EVENTS,
+  CoreEventId,
+  DEFAULT_APP_CONFIG,
   deleteCustomEvent,
   deleteDailyMessage,
   deleteReadReceipt,
   EventCategory,
+  fetchRemoteAppConfig,
   isCurrentUserAdmin,
   listCustomEventsPage,
   listDailyMessagesPage,
   listReadReceiptsPage,
+  markMessageNotified,
   MAX_EVENT_MESSAGE_LENGTH,
   MAX_EVENT_TITLE_LENGTH,
   MAX_MESSAGE_LENGTH,
   MAX_TITLE_LENGTH,
   ReadReceipt,
+  RemoteAppConfig,
   RemoteCustomEvent,
   RemoteDailyMessage,
+  RemoteMoodOverride,
   saveCustomEvent,
   saveDailyMessage,
+  saveRemoteAppConfig,
   toggleCustomEventVisibility,
   toggleDailyMessageActive,
 } from '../data/remoteRepository';
@@ -53,8 +71,21 @@ const CATEGORY_OPTIONS: Array<{ value: EventCategory; label: string }> = [
   { value: 'rencontre', label: 'Rencontre' },
 ];
 
+const MOOD_OPTIONS: Array<{ value: RemoteMoodOverride; label: string }> = [
+  { value: 'AUTO', label: 'Auto' },
+  { value: 'SMILE', label: 'Souriant' },
+  { value: 'ANNOYED', label: 'Impatient' },
+  { value: 'ANGRY', label: 'En colère' },
+  { value: 'SAD_RED_ALERT', label: 'Triste' },
+  { value: 'SLEEP', label: 'Sommeil' },
+];
+
 const WEB_EDITOR_URL =
   'https://ais-pre-ndnmmqh7tcp4444om4bkwo-1063490871590.europe-west2.run.app';
+
+function isCoreEventId(id: string): id is CoreEventId {
+  return (CORE_EVENT_IDS as readonly string[]).includes(id);
+}
 
 function isAndroidApkWebView(): boolean {
   if (typeof window === 'undefined') return false;
@@ -71,6 +102,15 @@ function formatAuthError(err: unknown): string {
       : '';
   const msg = err instanceof Error ? err.message.toLowerCase() : '';
 
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return 'E-mail ou mot de passe incorrect.';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Adresse e-mail invalide.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Trop de tentatives. Réessaie dans quelques minutes.';
+  }
   if (code === 'auth/unauthorized-domain') {
     return "Ce domaine n'est pas autorisé dans Firebase Authentication (Authorized domains).";
   }
@@ -81,10 +121,10 @@ function formatAuthError(err: unknown): string {
     return 'Connexion annulée.';
   }
   if (code === 'auth/operation-not-allowed') {
-    return "La connexion Google n'est pas activée dans Firebase Authentication.";
+    return "Active E-mail/Mot de passe dans Firebase Authentication → Sign-in method pour te connecter directement dans l'APK.";
   }
   if (code === 'auth/invalid-action-code' || msg.includes('requested action is invalid')) {
-    return "Connexion refusée par ce navigateur intégré. Ouvrez l'application dans Chrome pour vous connecter.";
+    return "Connexion Google refusée dans l'APK. Connecte-toi par e-mail ci-dessus ou ouvre dans Chrome.";
   }
   return code ? `Connexion impossible (${code}).` : 'Connexion annulée ou impossible.';
 }
@@ -102,6 +142,14 @@ export function RemoteAdminPanel({
   const [loadingMore, setLoadingMore] = useState<'receipts' | 'messages' | 'events' | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Email/password login form (works natively inside BOTH APK and Chrome)
+  const [loginEmail, setLoginEmail] = useState('leestephan73@gmail.com');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
+
+  // Shared app config (remote mood control + hidden built-in dates)
+  const [appConfig, setAppConfig] = useState<RemoteAppConfig>(DEFAULT_APP_CONFIG);
 
   // Daily message form & pagination
   const [editingMsgDateKey, setEditingMsgDateKey] = useState<string | null>(null);
@@ -137,10 +185,11 @@ export function RemoteAdminPanel({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [msgsPage, evsPage, receiptsPage] = await Promise.all([
+      const [msgsPage, evsPage, receiptsPage, cfg] = await Promise.all([
         listDailyMessagesPage(),
         listCustomEventsPage(),
         listReadReceiptsPage(),
+        fetchRemoteAppConfig(),
       ]);
       setSavedMessages(msgsPage.items);
       setMsgCursor(msgsPage.cursor);
@@ -153,6 +202,8 @@ export function RemoteAdminPanel({
       setReadReceipts(receiptsPage.items);
       setReceiptCursor(receiptsPage.cursor);
       setReceiptHasMore(receiptsPage.hasMore);
+
+      setAppConfig(cfg);
     } catch {
       setErrorMsg('Impossible de charger les données en ligne.');
     } finally {
@@ -225,12 +276,57 @@ export function RemoteAdminPanel({
     return unsub;
   }, [refreshData]);
 
-  const handleSignIn = async () => {
+  // Combined list of all precious dates (3 built-in + remote custom/overrides)
+  const displayEvents = useMemo(() => {
+    const overrides = new Map<string, RemoteCustomEvent>();
+    for (const ev of savedEvents) {
+      overrides.set(ev.id, ev);
+    }
+    const hiddenSet = new Set<string>(appConfig.hiddenCoreIds);
+    const items: Array<{ event: RemoteCustomEvent; isCore: boolean; hasOverride: boolean }> = [];
+
+    for (const core of CORE_STORY_EVENTS) {
+      const override = overrides.get(core.id);
+      const base = override ?? core;
+      items.push({
+        event: {
+          ...base,
+          visible: !hiddenSet.has(core.id),
+        },
+        isCore: true,
+        hasOverride: Boolean(override),
+      });
+      overrides.delete(core.id);
+    }
+
+    for (const custom of overrides.values()) {
+      items.push({ event: custom, isCore: false, hasOverride: false });
+    }
+
+    return items.sort((a, b) => a.event.month - b.event.month || a.event.day - b.event.day);
+  }, [savedEvents, appConfig.hiddenCoreIds]);
+
+  const handleEmailSignIn = async (e: FormEvent) => {
+    e.preventDefault();
     setErrorMsg(null);
-    if (isAndroidApkWebView()) {
-      await handleOpenInBrowser();
+    const email = loginEmail.trim();
+    if (!email || !loginPassword) {
+      setErrorMsg('Renseigne ton e-mail et ton mot de passe.');
       return;
     }
+    setSigningIn(true);
+    try {
+      await signInWithEmailAndPassword(auth, email, loginPassword);
+      setLoginPassword('');
+    } catch (err) {
+      setErrorMsg(formatAuthError(err));
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setErrorMsg(null);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
@@ -251,15 +347,6 @@ export function RemoteAdminPanel({
     }
   };
 
-  const handleCopyWebUrl = async () => {
-    try {
-      await navigator.clipboard.writeText(WEB_EDITOR_URL);
-      onToast('Lien web copié');
-    } catch {
-      onToast(WEB_EDITOR_URL);
-    }
-  };
-
   const handleSignOut = async () => {
     await signOut(auth);
     setSavedMessages([]);
@@ -271,6 +358,23 @@ export function RemoteAdminPanel({
     setReadReceipts([]);
     setReceiptCursor(null);
     setReceiptHasMore(false);
+    setAppConfig(DEFAULT_APP_CONFIG);
+  };
+
+  const handleSetMoodOverride = async (mood: RemoteMoodOverride) => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const updated = await saveRemoteAppConfig({ moodOverride: mood });
+      setAppConfig(updated);
+      onRemoteChanged();
+      const label = MOOD_OPTIONS.find((m) => m.value === mood)?.label ?? mood;
+      onToast(mood === 'AUTO' ? 'Émotion remise en auto' : `Émotion : ${label}`);
+    } catch {
+      setErrorMsg("Impossible de changer l'émotion à distance.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const resetMessageForm = () => {
@@ -305,6 +409,9 @@ export function RemoteAdminPanel({
         text: msgText,
         active,
       });
+      if (saved.active) {
+        markMessageNotified(saved);
+      }
       setSavedMessages((prev) =>
         [saved, ...prev.filter((m) => m.dateKey !== saved.dateKey)].sort((a, b) =>
           b.dateKey.localeCompare(a.dateKey),
@@ -331,6 +438,9 @@ export function RemoteAdminPanel({
     setErrorMsg(null);
     try {
       const updated = await toggleDailyMessageActive(m, !m.active);
+      if (updated.active) {
+        markMessageNotified(updated);
+      }
       setSavedMessages((prev) =>
         prev.map((item) => (item.dateKey === updated.dateKey ? updated : item)),
       );
@@ -392,7 +502,7 @@ export function RemoteAdminPanel({
   const handleStartEditEvent = (ev: RemoteCustomEvent) => {
     setErrorMsg(null);
     setEditingEventId(ev.id);
-    setEditingEventVisible(ev.visible);
+    setEditingEventVisible(isCoreEventId(ev.id) ? true : ev.visible);
     setEvTitle(ev.title);
     setEvCategory(
       (CATEGORY_OPTIONS.some((c) => c.value === ev.category)
@@ -453,22 +563,35 @@ export function RemoteAdminPanel({
       onToast(editingEventId ? 'Date modifiée' : 'Date ajoutée à Dates & moments');
       resetEventForm();
     } catch {
-      setErrorMsg(editingEventId ? 'Impossible de modifier cette date.' : "Impossible d'ajouter cette date.");
+      setErrorMsg(
+        editingEventId ? 'Impossible de modifier cette date.' : "Impossible d'ajouter cette date.",
+      );
     } finally {
       setBusy(false);
     }
   };
 
-  const handleToggleEvent = async (ev: RemoteCustomEvent) => {
+  const handleToggleEvent = async (ev: RemoteCustomEvent, isCore: boolean) => {
     setBusy(true);
     setErrorMsg(null);
     try {
-      const updated = await toggleCustomEventVisibility(ev, !ev.visible);
-      setSavedEvents((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-      if (editingEventId === ev.id) {
-        setEditingEventVisible(updated.visible);
+      if (isCore && isCoreEventId(ev.id)) {
+        const isCurrentlyHidden = appConfig.hiddenCoreIds.includes(ev.id);
+        const nextHidden = isCurrentlyHidden
+          ? appConfig.hiddenCoreIds.filter((id) => id !== ev.id)
+          : [...appConfig.hiddenCoreIds, ev.id];
+        const updatedCfg = await saveRemoteAppConfig({ hiddenCoreIds: nextHidden });
+        setAppConfig(updatedCfg);
+        onRemoteChanged();
+        onToast(isCurrentlyHidden ? 'Date affichée' : 'Date masquée');
+      } else {
+        const updated = await toggleCustomEventVisibility(ev, !ev.visible);
+        setSavedEvents((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+        if (editingEventId === ev.id) {
+          setEditingEventVisible(updated.visible);
+        }
+        onRemoteChanged();
       }
-      onRemoteChanged();
     } catch {
       setErrorMsg('Action impossible.');
     } finally {
@@ -476,7 +599,7 @@ export function RemoteAdminPanel({
     }
   };
 
-  const handleDeleteEvent = async (eventId: string) => {
+  const handleDeleteOrResetEvent = async (eventId: string, isCore: boolean) => {
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -486,7 +609,7 @@ export function RemoteAdminPanel({
         resetEventForm();
       }
       onRemoteChanged();
-      onToast('Date supprimée');
+      onToast(isCore ? 'Date réinitialisée' : 'Date supprimée');
     } catch {
       setErrorMsg('Suppression impossible.');
     } finally {
@@ -517,48 +640,75 @@ export function RemoteAdminPanel({
   if (!user) {
     const inApk = isAndroidApkWebView();
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3.5 px-4 py-12 text-center">
+      <div className="flex flex-1 flex-col items-center justify-center gap-4 px-4 py-8 text-center overflow-y-auto">
         <p
           className="font-display text-[24px] font-medium"
           style={{ color: palette.onBackground }}
         >
           Espace privé
         </p>
-        <p className="max-w-sm text-[13px]" style={{ color: palette.onSurfaceMuted }}>
-          {inApk
-            ? "Google bloque la fenêtre de connexion (« request invalid ») dans la WebView d'un APK. Ouvre l'éditeur directement dans Chrome pour te connecter et publier : tout se synchronise ici automatiquement."
-            : 'Connectez-vous pour remplacer un message pour un jour précis ou ajouter une date dans Dates & moments.'}
-        </p>
+
+        <form
+          onSubmit={(e) => void handleEmailSignIn(e)}
+          className="flex w-full max-w-xs flex-col gap-2.5 text-left"
+        >
+          <input
+            type="email"
+            autoComplete="email"
+            value={loginEmail}
+            onChange={(e) => setLoginEmail(e.target.value)}
+            placeholder="Adresse e-mail"
+            className="w-full rounded-xl border px-3.5 py-2.5 text-[13px] outline-none"
+            style={inputStyle}
+          />
+          <input
+            type="password"
+            autoComplete="current-password"
+            value={loginPassword}
+            onChange={(e) => setLoginPassword(e.target.value)}
+            placeholder="Mot de passe"
+            className="w-full rounded-xl border px-3.5 py-2.5 text-[13px] outline-none"
+            style={inputStyle}
+          />
+          <button
+            type="submit"
+            disabled={signingIn}
+            className="mt-1 w-full rounded-full py-2.5 text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90 disabled:opacity-50"
+            style={{ backgroundColor: palette.primary, color: palette.onPrimary }}
+          >
+            {signingIn ? 'Connexion…' : 'Se connecter'}
+          </button>
+        </form>
+
+        <div className="flex w-full max-w-xs items-center gap-2">
+          <div className="h-px flex-1" style={{ backgroundColor: hexToRgba(palette.outline, 0.5) }} />
+          <span className="text-[11px]" style={{ color: palette.onSurfaceMuted }}>
+            ou
+          </span>
+          <div className="h-px flex-1" style={{ backgroundColor: hexToRgba(palette.outline, 0.5) }} />
+        </div>
+
         {inApk ? (
-          <>
-            <button
-              type="button"
-              onClick={() => void handleOpenInBrowser()}
-              className="rounded-full px-6 py-2.5 text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90"
-              style={{ backgroundColor: palette.primary, color: palette.onPrimary }}
-            >
-              Ouvrir dans Chrome
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleCopyWebUrl()}
-              className="rounded-full border px-5 py-2 text-[12px] font-medium cursor-pointer transition-opacity hover:opacity-85"
-              style={{ borderColor: palette.outline, color: palette.onBackground }}
-            >
-              Copier le lien
-            </button>
-          </>
+          <button
+            type="button"
+            onClick={() => void handleOpenInBrowser()}
+            className="w-full max-w-xs rounded-full border px-5 py-2.5 text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-85"
+            style={{ borderColor: palette.outline, color: palette.onBackground }}
+          >
+            Ouvrir avec Google dans Chrome
+          </button>
         ) : (
           <button
             type="button"
-            onClick={() => void handleSignIn()}
-            className="rounded-full px-6 py-2.5 text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-90"
-            style={{ backgroundColor: palette.primary, color: palette.onPrimary }}
+            onClick={() => void handleGoogleSignIn()}
+            className="w-full max-w-xs rounded-full border px-5 py-2.5 text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-85"
+            style={{ borderColor: palette.outline, color: palette.onBackground }}
           >
             Se connecter avec Google
           </button>
         )}
-        {errorMsg && <p className="max-w-sm break-all text-[12px] text-red-600">{errorMsg}</p>}
+
+        {errorMsg && <p className="max-w-xs break-words text-[12px] text-red-600">{errorMsg}</p>}
       </div>
     );
   }
@@ -628,7 +778,43 @@ export function RemoteAdminPanel({
         </div>
       )}
 
-      {/* 0. Confirmations de lecture */}
+      {/* 0. Émotion commandée à distance */}
+      <section
+        className="flex flex-col gap-2.5 rounded-[24px] p-4"
+        style={{ backgroundColor: palette.surface }}
+      >
+        <div className="flex items-center gap-2">
+          <Smile size={17} style={{ color: palette.primary }} />
+          <h2 className="text-[15px] font-semibold" style={{ color: palette.onBackground }}>
+            Émotion de l&apos;application
+          </h2>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {MOOD_OPTIONS.map((opt) => {
+            const selected = appConfig.moodOverride === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSetMoodOverride(opt.value)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-50"
+                style={{
+                  backgroundColor: selected ? palette.surfaceVariant : 'transparent',
+                  borderColor: selected ? 'transparent' : hexToRgba(palette.outline, 0.7),
+                  color: palette.onBackground,
+                }}
+              >
+                {selected && <Check size={13} strokeWidth={2.5} />}
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 1. Confirmations de lecture */}
       <section
         className="flex flex-col gap-2.5 rounded-[24px] p-4"
         style={{ backgroundColor: palette.surface }}
@@ -699,7 +885,7 @@ export function RemoteAdminPanel({
         )}
       </section>
 
-      {/* 1. Custom daily message override */}
+      {/* 2. Custom daily message override */}
       <section
         className="flex flex-col gap-3 rounded-[24px] p-4"
         style={{ backgroundColor: palette.surface }}
@@ -708,7 +894,7 @@ export function RemoteAdminPanel({
           <div className="flex items-center gap-2">
             <Send size={17} style={{ color: palette.primary }} />
             <h2 className="text-[15px] font-semibold" style={{ color: palette.onBackground }}>
-              {editingMsgDateKey ? `Modifier le ${editingMsgDateKey}` : 'Message personnalisé'}
+              {editingMsgDateKey ? `Modifier le ${editingMsgDateKey}` : 'Mot du jour'}
             </h2>
           </div>
           {editingMsgDateKey && (
@@ -749,12 +935,12 @@ export function RemoteAdminPanel({
         </div>
 
         <textarea
-          rows={4}
+          rows={5}
           value={msgText}
           maxLength={MAX_MESSAGE_LENGTH}
           onChange={(e) => setMsgText(e.target.value)}
           placeholder="Écrivez le message adapté à cette journée…"
-          className="w-full resize-none rounded-xl border px-3 py-2.5 text-[14px] outline-none"
+          className="w-full resize-y rounded-xl border px-3 py-2.5 text-[14px] leading-[21px] outline-none"
           style={inputStyle}
         />
 
@@ -800,7 +986,7 @@ export function RemoteAdminPanel({
                     </span>
                   </div>
                   <p
-                    className="mt-1 line-clamp-2 text-[13px]"
+                    className="mt-1 whitespace-pre-line line-clamp-3 text-[13px]"
                     style={{ color: palette.onBackground }}
                   >
                     {m.text}
@@ -857,7 +1043,7 @@ export function RemoteAdminPanel({
         )}
       </section>
 
-      {/* 2. Custom dates in Dates & moments */}
+      {/* 3. All precious dates (built-in + custom) */}
       <section
         className="flex flex-col gap-3 rounded-[24px] p-4"
         style={{ backgroundColor: palette.surface }}
@@ -866,7 +1052,7 @@ export function RemoteAdminPanel({
           <div className="flex items-center gap-2">
             <CalendarPlus size={17} style={{ color: palette.primary }} />
             <h2 className="text-[15px] font-semibold" style={{ color: palette.onBackground }}>
-              {editingEventId ? 'Modifier la date' : 'Dates & moments'}
+              {editingEventId ? 'Modifier la date' : 'Dates précieuses'}
             </h2>
           </div>
           {editingEventId && (
@@ -959,9 +1145,9 @@ export function RemoteAdminPanel({
           {editingEventId ? 'Enregistrer la modification' : 'Ajouter la date'}
         </button>
 
-        {!loading && savedEvents.length > 0 && (
+        {!loading && displayEvents.length > 0 && (
           <div className="mt-1 flex flex-col gap-2">
-            {savedEvents.map((ev) => (
+            {displayEvents.map(({ event: ev, isCore, hasOverride }) => (
               <div
                 key={ev.id}
                 className="flex items-center justify-between gap-2 rounded-2xl p-3"
@@ -977,6 +1163,7 @@ export function RemoteAdminPanel({
                   <p className="text-[11px]" style={{ color: palette.onSurfaceMuted }}>
                     {String(ev.day).padStart(2, '0')}/{String(ev.month).padStart(2, '0')}
                     {ev.year ? `/${ev.year}` : ''} • {ev.visible ? 'Visible' : 'Masqué'}
+                    {isCore ? (hasOverride ? ' • Modifiée' : ' • Intégrée') : ''}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
@@ -994,24 +1181,26 @@ export function RemoteAdminPanel({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void handleToggleEvent(ev)}
+                    onClick={() => void handleToggleEvent(ev, isCore)}
                     title={ev.visible ? 'Masquer' : 'Afficher'}
                     className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 cursor-pointer"
                     style={{ color: palette.onBackground }}
                   >
                     {ev.visible ? <Eye size={16} /> : <EyeOff size={16} />}
                   </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleDeleteEvent(ev.id)}
-                    title="Supprimer"
-                    aria-label="Supprimer cette date"
-                    className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 cursor-pointer"
-                    style={{ color: palette.onSurfaceMuted }}
-                  >
-                    <Trash2 size={15} />
-                  </button>
+                  {(!isCore || hasOverride) && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeleteOrResetEvent(ev.id, isCore)}
+                      title={isCore ? 'Réinitialiser' : 'Supprimer'}
+                      aria-label={isCore ? 'Réinitialiser cette date' : 'Supprimer cette date'}
+                      className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 cursor-pointer"
+                      style={{ color: palette.onSurfaceMuted }}
+                    >
+                      {isCore ? <RotateCcw size={14} /> : <Trash2 size={15} />}
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

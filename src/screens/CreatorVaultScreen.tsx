@@ -255,7 +255,7 @@ export function CreatorVaultScreen({
                       </span>
                     </div>
                     <p
-                      className="font-display mt-2.5 text-[19px] leading-[26px]"
+                      className="font-display mt-2.5 whitespace-pre-line text-[19px] leading-[26px]"
                       style={{ color: palette.onBackground }}
                     >
                       {letter.text}

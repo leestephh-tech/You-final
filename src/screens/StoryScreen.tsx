@@ -145,7 +145,7 @@ function EventRowCard({
         </p>
         {event.message && (
           <p
-            className="mt-1 text-[12px] leading-[17px]"
+            className="mt-1 whitespace-pre-line text-[12px] leading-[17px]"
             style={{ color: palette.onSurfaceMuted }}
           >
             {event.message}

@@ -134,6 +134,38 @@
         }
       },
       "required": ["dateKey", "readAtIso", "localTimeLabel", "updatedAt"]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Configuration partagée (émotion commandée à distance et dates intégrées masquées).",
+      "type": "object",
+      "properties": {
+        "moodOverride": {
+          "type": "string",
+          "description": "Émotion forcée à distance ou AUTO",
+          "enum": ["AUTO", "SMILE", "ANNOYED", "ANGRY", "SAD_RED_ALERT", "SLEEP"]
+        },
+        "hiddenCoreIds": {
+          "type": "array",
+          "description": "Identifiants des dates intégrées masquées",
+          "items": {
+            "type": "string",
+            "enum": ["core_her_birthday", "core_my_birthday", "core_couple_anniv"]
+          },
+          "maxItems": 3
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur (request.time)"
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID Firebase de l'administrateur",
+          "maxLength": 128
+        }
+      },
+      "required": ["moodOverride", "hiddenCoreIds", "updatedAt", "updatedBy"]
     }
   },
   "firestore": {
@@ -152,6 +184,10 @@
     "/readReceipts/{dateKey}": {
       "schema": { "$ref": "#/entities/ReadReceipt" },
       "description": "Confirmations de lecture quotidiennes (création unique par jour, lecture admin)."
+    },
+    "/appState/{docId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Configuration partagée (doc unique config) : émotion à distance et visibilité des dates intégrées."
     }
   }
 }

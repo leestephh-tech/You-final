@@ -16,9 +16,13 @@ existing_perms = {
     el.attrib.get(attr("name"))
     for el in root.findall("uses-permission")
 }
-if "android.permission.RECEIVE_BOOT_COMPLETED" not in existing_perms:
-    perm = ET.Element("uses-permission", {attr("name"): "android.permission.RECEIVE_BOOT_COMPLETED"})
-    root.insert(0, perm)
+for perm_name in (
+    "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.POST_NOTIFICATIONS",
+):
+    if perm_name not in existing_perms:
+        perm = ET.Element("uses-permission", {attr("name"): perm_name})
+        root.insert(0, perm)
 
 app = root.find("application")
 if app is None:

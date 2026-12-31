@@ -34,6 +34,8 @@ public final class YouMoodHelper {
     public static final String KEY_SHAPE = "widget_shape";
     public static final String KEY_BG_COLOR = "widget_bg_color";
     public static final String KEY_INK_COLOR = "widget_ink_color";
+    public static final String KEY_OPEN_MODE = "widget_open_mode";
+    public static final String KEY_MOOD_OVERRIDE = "remote_mood_override";
 
     public static final String ACTION_UPDATE_MOOD = "com.aistudio.you.rlmvzq.ACTION_UPDATE_MOOD";
 
@@ -63,9 +65,18 @@ public final class YouMoodHelper {
     }
 
     public static String resolveMood(Context context) {
+        SharedPreferences p = prefs(context);
+        String override = p.getString(KEY_MOOD_OVERRIDE, "AUTO");
+        if ("SMILE".equals(override)
+                || "ANNOYED".equals(override)
+                || "ANGRY".equals(override)
+                || "SAD_RED_ALERT".equals(override)
+                || "SLEEP".equals(override)) {
+            return override;
+        }
+
         Calendar cal = Calendar.getInstance();
         int h = cal.get(Calendar.HOUR_OF_DAY);
-        SharedPreferences p = prefs(context);
         String lastOpened = p.getString(KEY_LAST_OPENED, "");
         String today = todayKey();
         String yesterday = yesterdayKey();
@@ -155,25 +166,37 @@ public final class YouMoodHelper {
         String savedMessage = p.getString(KEY_MESSAGE, "Ouvre-moi ❤️");
         String footer = p.getString(KEY_FOOTER, "Chapitre 1 • Page 1");
 
+        String openMode = p.getString(KEY_OPEN_MODE, "ALL_TRANSPARENT");
+        boolean isOpenedState = "OPENED".equals(mood) || "SLEEP".equals(mood);
+        boolean transparentBg = isOpenedState && !"FILLED".equals(openMode);
+        boolean hideContent = isOpenedState && "ALL_TRANSPARENT".equals(openMode);
+
         int baseBg;
         int ink;
         int heartRes;
         String displayText;
         boolean redAlert = false;
-        boolean transparentMode = false;
 
         if ("SLEEP".equals(mood)) {
-            baseBg = Color.TRANSPARENT;
-            ink = Color.WHITE;
+            if (transparentBg) {
+                baseBg = Color.TRANSPARENT;
+                ink = Color.WHITE;
+            } else {
+                baseBg = Color.parseColor("#232533");
+                ink = Color.parseColor("#F4EAD3");
+            }
             heartRes = R.drawable.ic_heart_sleep;
             displayText = SLEEP_MESSAGE;
-            transparentMode = true;
         } else if ("OPENED".equals(mood)) {
-            baseBg = Color.TRANSPARENT;
-            ink = Color.WHITE;
+            if (transparentBg) {
+                baseBg = Color.TRANSPARENT;
+                ink = Color.WHITE;
+            } else {
+                baseBg = parseColorSafe(p.getString(KEY_BG_COLOR, "#F6EFE9"), Color.parseColor("#F6EFE9"));
+                ink = parseColorSafe(p.getString(KEY_INK_COLOR, "#2C211E"), Color.parseColor("#2C211E"));
+            }
             heartRes = R.drawable.ic_heart_smile;
             displayText = savedMessage;
-            transparentMode = true;
         } else if ("SAD_RED_ALERT".equals(mood)) {
             baseBg = Color.parseColor("#FBE8EC");
             ink = Color.parseColor("#471722");
@@ -217,10 +240,10 @@ public final class YouMoodHelper {
         int padHPx = Math.round(padHDp * density);
         int padVPx = Math.round(padVDp * density);
 
-        int mutedInk = transparentMode
+        int mutedInk = transparentBg
             ? Color.argb(215, 255, 255, 255)
             : Color.argb(175, Color.red(ink), Color.green(ink), Color.blue(ink));
-        Bitmap bgBitmap = transparentMode ? null : createRoundedBitmap(applyAlpha(baseBg, alphaPercent), radiusPx);
+        Bitmap bgBitmap = transparentBg ? null : createRoundedBitmap(applyAlpha(baseBg, alphaPercent), radiusPx);
         Bitmap redOff = redAlert ? createRoundedBitmap(Color.TRANSPARENT, radiusPx) : null;
         Bitmap redOn = redAlert ? createRoundedBitmap(Color.argb(92, 220, 38, 38), radiusPx) : null;
 
@@ -232,13 +255,13 @@ public final class YouMoodHelper {
         }
         PendingIntent pendingOpen = PendingIntent.getActivity(context, 0, openIntent, flags);
 
-        int layoutId = transparentMode
+        int layoutId = transparentBg
             ? R.layout.widget_you_layout_transparent
             : R.layout.widget_you_layout;
 
         for (int widgetId : ids) {
             RemoteViews views = new RemoteViews(context.getPackageName(), layoutId);
-            if (transparentMode) {
+            if (hideContent) {
                 views.setViewVisibility(R.id.widget_content, View.INVISIBLE);
                 views.setTextColor(R.id.widget_header_text, Color.TRANSPARENT);
                 views.setTextColor(R.id.widget_message_text, Color.TRANSPARENT);
@@ -246,13 +269,15 @@ public final class YouMoodHelper {
             } else {
                 views.setViewVisibility(R.id.widget_content, View.VISIBLE);
                 views.setViewPadding(R.id.widget_content, padHPx, padVPx, padHPx, padVPx);
-                views.setImageViewBitmap(R.id.widget_background_image, bgBitmap);
-                if (redAlert) {
-                    views.setViewVisibility(R.id.widget_alert_flipper, View.VISIBLE);
-                    views.setImageViewBitmap(R.id.widget_red_filter_off, redOff);
-                    views.setImageViewBitmap(R.id.widget_red_filter_on, redOn);
-                } else {
-                    views.setViewVisibility(R.id.widget_alert_flipper, View.GONE);
+                if (!transparentBg) {
+                    views.setImageViewBitmap(R.id.widget_background_image, bgBitmap);
+                    if (redAlert) {
+                        views.setViewVisibility(R.id.widget_alert_flipper, View.VISIBLE);
+                        views.setImageViewBitmap(R.id.widget_red_filter_off, redOff);
+                        views.setImageViewBitmap(R.id.widget_red_filter_on, redOn);
+                    } else {
+                        views.setViewVisibility(R.id.widget_alert_flipper, View.GONE);
+                    }
                 }
                 views.setImageViewResource(R.id.widget_heart_icon, heartRes);
                 views.setTextViewText(R.id.widget_message_text, displayText);

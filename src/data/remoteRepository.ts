@@ -38,6 +38,25 @@ export const VALID_EVENT_CATEGORIES = [
 
 export type EventCategory = (typeof VALID_EVENT_CATEGORIES)[number];
 
+export const VALID_MOOD_OVERRIDES = [
+  'AUTO',
+  'SMILE',
+  'ANNOYED',
+  'ANGRY',
+  'SAD_RED_ALERT',
+  'SLEEP',
+] as const;
+
+export type RemoteMoodOverride = (typeof VALID_MOOD_OVERRIDES)[number];
+
+export const CORE_EVENT_IDS = [
+  'core_her_birthday',
+  'core_my_birthday',
+  'core_couple_anniv',
+] as const;
+
+export type CoreEventId = (typeof CORE_EVENT_IDS)[number];
+
 export interface RemoteDailyMessage {
   dateKey: string;
   title?: string;
@@ -48,6 +67,44 @@ export interface RemoteDailyMessage {
 export interface RemoteCustomEvent extends StoryEventDisplay {
   visible: boolean;
 }
+
+export const CORE_STORY_EVENTS: RemoteCustomEvent[] = [
+  {
+    id: 'core_her_birthday',
+    title: 'Mon anniversaire',
+    category: 'anniversaire',
+    month: 12,
+    day: 30,
+    visible: true,
+  },
+  {
+    id: 'core_my_birthday',
+    title: 'Son anniversaire',
+    category: 'anniversaire',
+    month: 1,
+    day: 17,
+    visible: true,
+  },
+  {
+    id: 'core_couple_anniv',
+    title: 'Notre anniversaire',
+    category: 'anniversaire',
+    month: 7,
+    day: 22,
+    year: 2025,
+    visible: true,
+  },
+];
+
+export interface RemoteAppConfig {
+  moodOverride: RemoteMoodOverride;
+  hiddenCoreIds: CoreEventId[];
+}
+
+export const DEFAULT_APP_CONFIG: RemoteAppConfig = {
+  moodOverride: 'AUTO',
+  hiddenCoreIds: [],
+};
 
 export interface ReadReceipt {
   dateKey: string;
@@ -63,6 +120,8 @@ export interface PaginatedResult<T> {
 
 const CACHE_MSG_PREFIX = 'you_remote_msg_v1_';
 const CACHE_EVENTS_KEY = 'you_remote_events_v1';
+const CACHE_CONFIG_KEY = 'you_remote_config_v1';
+const LAST_NOTIFIED_SIG_KEY = 'you_last_notified_remote_sig_v1';
 const LAST_SYNC_KEY = 'you_remote_last_sync_v1';
 const PENDING_RECEIPTS_KEY = 'you_pending_receipts_v1';
 const SYNCED_RECEIPT_DAYS_KEY = 'you_synced_receipt_days_v1';
@@ -169,6 +228,64 @@ function removeCachedEvent(eventId: string): void {
   const current = readCachedEvents();
   const next = current.filter((item) => item.id !== eventId);
   writeCachedEvents(next);
+}
+
+function normalizeAppConfig(raw: unknown): RemoteAppConfig {
+  if (!raw || typeof raw !== 'object') return DEFAULT_APP_CONFIG;
+  const obj = raw as Record<string, unknown>;
+  const moodOverride = VALID_MOOD_OVERRIDES.includes(obj.moodOverride as RemoteMoodOverride)
+    ? (obj.moodOverride as RemoteMoodOverride)
+    : 'AUTO';
+  const rawHidden = Array.isArray(obj.hiddenCoreIds) ? obj.hiddenCoreIds : [];
+  const hiddenCoreIds = Array.from(
+    new Set(
+      rawHidden.filter((id): id is CoreEventId =>
+        typeof id === 'string' && (CORE_EVENT_IDS as readonly string[]).includes(id),
+      ),
+    ),
+  );
+  return { moodOverride, hiddenCoreIds };
+}
+
+export function readCachedAppConfig(): RemoteAppConfig {
+  try {
+    const raw = localStorage.getItem(CACHE_CONFIG_KEY);
+    if (!raw) return DEFAULT_APP_CONFIG;
+    return normalizeAppConfig(JSON.parse(raw));
+  } catch {
+    return DEFAULT_APP_CONFIG;
+  }
+}
+
+function writeCachedAppConfig(config: RemoteAppConfig): void {
+  try {
+    localStorage.setItem(CACHE_CONFIG_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function messageSignature(msg: RemoteDailyMessage): string {
+  return `${msg.dateKey}|${msg.title ?? ''}|${msg.text}`;
+}
+
+export function shouldNotifyForMessage(msg: RemoteDailyMessage): boolean {
+  if (!msg.active || !msg.text.trim()) return false;
+  try {
+    const sig = messageSignature(msg);
+    const prev = localStorage.getItem(LAST_NOTIFIED_SIG_KEY);
+    return prev !== sig;
+  } catch {
+    return false;
+  }
+}
+
+export function markMessageNotified(msg: RemoteDailyMessage): void {
+  try {
+    localStorage.setItem(LAST_NOTIFIED_SIG_KEY, messageSignature(msg));
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 function mapDocToDailyMessage(d: QueryDocumentSnapshot<DocumentData>): RemoteDailyMessage {
@@ -303,6 +420,64 @@ export async function fetchVisibleCustomEvents(): Promise<RemoteCustomEvent[]> {
   }
 }
 
+export async function fetchRemoteAppConfig(): Promise<RemoteAppConfig> {
+  try {
+    const snap = await getDoc(doc(db, 'appState', 'config'));
+    if (!snap.exists()) {
+      writeCachedAppConfig(DEFAULT_APP_CONFIG);
+      return DEFAULT_APP_CONFIG;
+    }
+    const cfg = normalizeAppConfig(snap.data());
+    writeCachedAppConfig(cfg);
+    return cfg;
+  } catch {
+    return readCachedAppConfig();
+  }
+}
+
+export function subscribeRemoteAppConfig(
+  onUpdate: (cfg: RemoteAppConfig) => void,
+): () => void {
+  return onSnapshot(
+    doc(db, 'appState', 'config'),
+    (snap) => {
+      const cfg = snap.exists() ? normalizeAppConfig(snap.data()) : DEFAULT_APP_CONFIG;
+      writeCachedAppConfig(cfg);
+      onUpdate(cfg);
+    },
+    () => {
+      // Keep last cached config when offline/unavailable
+    },
+  );
+}
+
+export async function saveRemoteAppConfig(
+  next: Partial<RemoteAppConfig>,
+): Promise<RemoteAppConfig> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Non connecté.');
+
+  const current = readCachedAppConfig();
+  const merged: RemoteAppConfig = normalizeAppConfig({
+    moodOverride: next.moodOverride ?? current.moodOverride,
+    hiddenCoreIds: next.hiddenCoreIds ?? current.hiddenCoreIds,
+  });
+
+  const path = 'appState/config';
+  try {
+    await setDoc(doc(db, 'appState', 'config'), {
+      moodOverride: merged.moodOverride,
+      hiddenCoreIds: merged.hiddenCoreIds,
+      updatedAt: serverTimestamp(),
+      updatedBy: user.uid,
+    });
+    writeCachedAppConfig(merged);
+    return merged;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 // --- Admin operations (cursor-paginated, zero unnecessary reads) ---
 
 export async function listDailyMessagesPage(
@@ -332,7 +507,7 @@ export async function saveDailyMessage(input: RemoteDailyMessage): Promise<Remot
   if (!user) throw new Error('Non connecté.');
 
   const dateKey = input.dateKey.trim();
-  const text = input.text.trim().slice(0, MAX_MESSAGE_LENGTH);
+  const text = input.text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim().slice(0, MAX_MESSAGE_LENGTH);
   const title = input.title?.trim().slice(0, MAX_TITLE_LENGTH) ?? '';
 
   if (!DATE_KEY_PATTERN.test(dateKey)) {
